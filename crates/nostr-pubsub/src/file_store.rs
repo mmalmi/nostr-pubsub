@@ -39,10 +39,19 @@ impl FileEventBus {
         let state = tokio::task::spawn_blocking(move || {
             let mut events = RetainedEvents::new(retention)?;
             if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                std::fs::create_dir_all(parent).map_err(storage)?;
+                let mut builder = std::fs::DirBuilder::new();
+                builder.recursive(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::DirBuilderExt;
+                    builder.mode(0o700);
+                }
+                builder.create(parent).map_err(storage)?;
             }
             let mut lock_path = path.as_os_str().to_os_string();
             lock_path.push(".lock");
+            let lock_path = PathBuf::from(lock_path);
+            reject_non_regular_if_present(&lock_path)?;
             let mut options = OpenOptions::new();
             options.read(true).write(true).create(true).truncate(false);
             #[cfg(unix)]
@@ -50,10 +59,17 @@ impl FileEventBus {
                 use std::os::unix::fs::OpenOptionsExt;
                 options.mode(0o600);
             }
-            let writer = options.open(PathBuf::from(lock_path)).map_err(storage)?;
+            let writer = options.open(&lock_path).map_err(storage)?;
+            if !writer.metadata().map_err(storage)?.is_file() {
+                return Err(storage("event store lock path must be a regular file"));
+            }
             writer.try_lock().map_err(storage)?;
+            reject_non_regular_if_present(&path)?;
             match File::open(&path) {
                 Ok(file) => {
+                    if !file.metadata().map_err(storage)?.is_file() {
+                        return Err(storage("event snapshot path must be a regular file"));
+                    }
                     let mut bytes = Vec::new();
                     file.take(MAX_RETAINED_SNAPSHOT_BYTES as u64 + 1)
                         .read_to_end(&mut bytes)
@@ -61,8 +77,9 @@ impl FileEventBus {
                     if bytes.len() > MAX_RETAINED_SNAPSHOT_BYTES {
                         return Err(storage("event snapshot exceeds byte limit"));
                     }
-                    let snapshot: Snapshot<serde_json::Value> =
+                    let snapshot: Snapshot<Box<serde_json::value::RawValue>> =
                         serde_json::from_slice(&bytes).map_err(storage)?;
+                    drop(bytes);
                     if snapshot.version != 1 {
                         return Err(storage("unsupported event snapshot version"));
                     }
@@ -70,7 +87,7 @@ impl FileEventBus {
                         snapshot
                             .events
                             .into_iter()
-                            .filter_map(|event| serde_json::from_value(event).ok()),
+                            .filter_map(|raw| serde_json::from_str(raw.get()).ok()),
                         Timestamp::now().as_secs(),
                     );
                 }
@@ -170,6 +187,15 @@ impl EventBus for FileEventBus {
         })
     }
 }
+fn reject_non_regular_if_present(path: &Path) -> Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_file() => Ok(()),
+        Ok(_) => Err(storage("event store path must be a regular file")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(storage(error)),
+    }
+}
+
 fn storage(error: impl std::fmt::Display) -> PubsubError {
     PubsubError::Storage(error.to_string())
 }

@@ -87,8 +87,8 @@ impl crate::ClientInner {
         let pending = self.pending_wants.lock().ok()?;
         let request = pending.entries.get(&id)?;
         let provider = request.requested_provider(peer)?;
-        if request.event_kind != event.as_event().kind.as_u16()
-            || request.payload_bytes != crate::event_payload_bytes(event).ok()?
+        if provider.event_kind != event.as_event().kind.as_u16()
+            || provider.payload_bytes != crate::event_payload_bytes(event).ok()?
         {
             return None;
         }

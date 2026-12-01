@@ -415,8 +415,18 @@ fn subscription_filters_match(filters: &[Filter], event: &Event) -> bool {
             .any(|filter| filter_matches_event(filter, event))
 }
 
-pub(crate) fn filter_matches_event(filter: &Filter, event: &Event) -> bool {
-    if !filter.match_event(event, MatchEventOptions::new().tags(false)) {
+#[must_use]
+pub fn filter_matches_event(filter: &Filter, event: &Event) -> bool {
+    if !filter.match_event(event, MatchEventOptions::new().tags(false).nip50(false)) {
+        return false;
+    }
+    if let Some(query) = filter.search.as_deref()
+        && !query.is_empty()
+        && !event
+            .content
+            .to_ascii_lowercase()
+            .contains(&query.to_ascii_lowercase())
+    {
         return false;
     }
     if filter.generic_tags.is_empty() {

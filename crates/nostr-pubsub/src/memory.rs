@@ -130,7 +130,7 @@ impl EventBus for InMemoryEventBus {
                 if filter.limit.is_some_and(|limit| matched >= limit) {
                     break;
                 }
-                if !filter.match_event(stored.event.as_event(), crate::MatchEventOptions::new()) {
+                if !crate::filter_matches_event(&filter, stored.event.as_event()) {
                     continue;
                 }
                 matched += 1;
@@ -187,5 +187,13 @@ impl NostrEventSubscription for MemoryEventSubscription {
             .subscriptions
             .remove(&self.id);
         Ok(())
+    }
+}
+
+impl Drop for MemoryEventSubscription {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.state.write() {
+            state.subscriptions.remove(&self.id);
+        }
     }
 }

@@ -3,10 +3,17 @@ use fips_tcp::wire::{FIPS_VERSION, Flags, Segment};
 
 // Silent or abandoned public clients release their bounded slot. Expiry
 // aborts every TCP tuple for that identity before the slot can be reused.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
+#[derive(Clone, Copy)]
+struct InboundLease {
+    last_progress: Instant,
+    established: bool,
+}
+
 #[derive(Default)]
-pub(super) struct InboundPeers(BTreeMap<String, Instant>);
+pub(super) struct InboundPeers(BTreeMap<String, InboundLease>);
 
 impl InboundPeers {
     pub fn contains(&self, peer: &str) -> bool {
@@ -23,6 +30,20 @@ impl InboundPeers {
         self.0.keys()
     }
 
+    pub fn mark_established(&mut self, peer: &str, now: Instant) {
+        if let Some(lease) = self.0.get_mut(peer) {
+            lease.established = true;
+            lease.last_progress = now;
+        }
+    }
+
+    pub fn mark_progress(&mut self, peer: &str, now: Instant) {
+        if let Some(lease) = self.0.get_mut(peer) {
+            lease.last_progress = now;
+        }
+    }
+
+    #[cfg(test)]
     pub fn admit(
         &mut self,
         peer: &PeerIdentity,
@@ -31,12 +52,26 @@ impl InboundPeers {
         options: &WireTcpOptions,
         now: Instant,
     ) -> bool {
+        self.admit_checked(peer, bytes, selected, options, now, &mut |_| false)
+    }
+
+    pub fn admit_checked(
+        &mut self,
+        peer: &PeerIdentity,
+        bytes: &[u8],
+        selected: &BTreeMap<String, ServiceRetry>,
+        options: &WireTcpOptions,
+        now: Instant,
+        reject_peer: &mut impl FnMut(&str) -> bool,
+    ) -> bool {
         let identity = peer.npub();
         if selected.contains_key(&identity) {
             return true;
         }
-        if let Some(last_seen) = self.0.get_mut(&identity) {
-            *last_seen = now;
+        if reject_peer(&identity) {
+            return false;
+        }
+        if self.0.contains_key(&identity) {
             return true;
         }
         if self.len() >= options.inbound_peer_capacity
@@ -45,7 +80,13 @@ impl InboundPeers {
         {
             return false;
         }
-        self.0.insert(identity, now);
+        self.0.insert(
+            identity,
+            InboundLease {
+                last_progress: now,
+                established: false,
+            },
+        );
         true
     }
 
@@ -55,8 +96,13 @@ impl InboundPeers {
         let retired = self
             .0
             .iter()
-            .filter(|(peer, last)| {
-                selected.contains(*peer) || now.duration_since(**last) >= IDLE_TIMEOUT
+            .filter(|(peer, lease)| {
+                let timeout = if lease.established {
+                    IDLE_TIMEOUT
+                } else {
+                    HANDSHAKE_TIMEOUT
+                };
+                selected.contains(*peer) || now.duration_since(lease.last_progress) >= timeout
             })
             .map(|(peer, _)| peer.clone())
             .collect::<Vec<_>>();

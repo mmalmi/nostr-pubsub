@@ -56,6 +56,8 @@ pub(crate) struct WireTcpDriver {
     inputs: HashMap<String, RecordDecoder>,
     // Bounded application IO can leave ready bytes after a received batch.
     continue_ready: bool,
+    read_cursor: usize,
+    write_cursor: usize,
 }
 
 impl WireTcpDriver {
@@ -115,6 +117,8 @@ impl WireTcpDriver {
             queues: BTreeMap::new(),
             inputs: HashMap::new(),
             continue_ready: false,
+            read_cursor: 0,
+            write_cursor: 0,
         })
     }
 
@@ -291,14 +295,29 @@ impl WireTcpDriver {
             .map_err(|error| storage_error("wait for TCP/FIPS Nostr pubsub input", error))
     }
 
+    #[cfg(test)]
     pub async fn receive(&mut self) -> Result<WireTcpReport> {
+        self.receive_with_filter(|_| false).await
+    }
+
+    pub async fn receive_with_filter(
+        &mut self,
+        mut reject_peer: impl FnMut(&str) -> bool,
+    ) -> Result<WireTcpReport> {
         let selected_peers = &self.selected_peers;
         let inbound = &mut self.inbound;
         let options = &self.options;
         let received = self
             .tcp
             .receive_report_filtered_datagrams_with_clock(crate::now_ms, |peer, bytes| {
-                inbound.admit(peer, bytes, selected_peers, options, Instant::now())
+                inbound.admit_checked(
+                    peer,
+                    bytes,
+                    selected_peers,
+                    options,
+                    Instant::now(),
+                    &mut reject_peer,
+                )
             })
             .await
             .map_err(|error| storage_error("receive TCP/FIPS Nostr pubsub batch", error))?;
@@ -498,6 +517,8 @@ impl WireTcpDriver {
                 } else {
                     retry.in_flight();
                 }
+            } else if self.tcp.state(selected) == Some(State::Established) {
+                self.inbound.mark_established(&peer, Instant::now());
             }
             next_active.insert(peer, selected);
             extras.extend(streams.into_iter().map(|(id, _)| id));
@@ -534,27 +555,44 @@ impl WireTcpDriver {
     }
 
     async fn read_active(&mut self, now_ms: u64) -> Result<(ReceivedFrames, usize)> {
-        let streams = self
+        let mut streams = self
             .active
             .iter()
             .map(|(peer, id)| (peer.clone(), *id))
             .collect::<Vec<_>>();
+        let stream_count = streams.len();
+        if stream_count > 1 {
+            let offset = self.read_cursor % stream_count;
+            streams.rotate_left(offset);
+            self.read_cursor = self.read_cursor.wrapping_add(1);
+        }
+        let per_peer_frames = if stream_count > 1 {
+            (self.options.drive_frames / stream_count).max(1)
+        } else {
+            self.options.drive_frames
+        };
         let mut budget = self.options.drive_io_bytes;
         let mut frames = Vec::new();
         let mut rejected = 0;
         'streams: for (peer, id) in streams {
             let mut turns = 0;
-            while turns < MAX_READY_INPUT_TURNS && frames.len() < self.options.drive_frames {
+            let mut peer_frames = 0;
+            while turns < MAX_READY_INPUT_TURNS
+                && peer_frames < per_peer_frames
+                && frames.len() < self.options.drive_frames
+            {
                 if self
                     .inputs
                     .get(&peer)
                     .is_some_and(RecordDecoder::has_complete_record)
                 {
+                    let remaining_frames =
+                        (self.options.drive_frames - frames.len()).min(per_peer_frames - peer_frames);
                     let decoded = self
                         .inputs
                         .get_mut(&peer)
                         .expect("decoder exists")
-                        .take(self.options.drive_frames - frames.len());
+                        .take(remaining_frames);
                     let identity = self.tcp.peer(id).ok_or_else(|| {
                         storage("active TCP/FIPS stream has no authenticated peer")
                     })?;
@@ -563,6 +601,10 @@ impl WireTcpDriver {
                         rejected += 1;
                         continue 'streams;
                     };
+                    if !decoded.is_empty() {
+                        self.inbound.mark_progress(&peer, Instant::now());
+                    }
+                    peer_frames += decoded.len();
                     frames.extend(decoded.into_iter().map(|frame| (identity, frame)));
                     turns += 1;
                     continue;
@@ -586,12 +628,14 @@ impl WireTcpDriver {
                 if bytes.is_empty() {
                     break;
                 }
+                self.inbound.mark_progress(&peer, Instant::now());
                 budget -= bytes.len();
                 decoder.push(&bytes)?;
                 turns += 1;
             }
             self.continue_ready |= budget == 0
                 || turns == MAX_READY_INPUT_TURNS
+                || peer_frames == per_peer_frames
                 || frames.len() == self.options.drive_frames;
         }
         Ok((frames, rejected))
@@ -606,14 +650,26 @@ impl WireTcpDriver {
         if self.queues.is_empty() {
             return Ok(0);
         }
-        let streams = self
+        let mut streams = self
             .active
             .iter()
             .map(|(peer, id)| (peer.clone(), *id))
             .collect::<Vec<_>>();
+        let stream_count = streams.len();
+        if stream_count > 1 {
+            let offset = self.write_cursor % stream_count;
+            streams.rotate_left(offset);
+            self.write_cursor = self.write_cursor.wrapping_add(1);
+        }
+        let per_peer_budget = if stream_count > 1 {
+            (initial_budget / stream_count).max(IO_CHUNK_BYTES)
+        } else {
+            initial_budget
+        };
         let mut budget = initial_budget;
         for (peer, id) in streams {
-            while budget > 0 {
+            let mut peer_budget = per_peer_budget.min(budget);
+            while peer_budget > 0 && budget > 0 {
                 let chunk = self
                     .queues
                     .get(&peer)
@@ -626,7 +682,7 @@ impl WireTcpDriver {
                             .records
                             .iter()
                             .flat_map(|record| record.bytes[record.offset..].iter().copied())
-                            .take(IO_CHUNK_BYTES.min(budget))
+                            .take(IO_CHUNK_BYTES.min(peer_budget).min(budget))
                             .collect::<Vec<_>>()
                     });
                 let Some(chunk) = chunk else {
@@ -641,6 +697,7 @@ impl WireTcpDriver {
                     break;
                 }
                 budget -= accepted;
+                peer_budget = peer_budget.saturating_sub(accepted);
                 let queue = self.queues.get_mut(&peer).expect("queue exists");
                 queue.bytes = queue.bytes.saturating_sub(accepted);
                 let mut remaining = accepted;

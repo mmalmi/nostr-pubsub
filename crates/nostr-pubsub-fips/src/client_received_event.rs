@@ -13,8 +13,15 @@ impl ClientInner {
         let source_npub = source_peer.npub();
         let source_id = SourceId::new(source_npub.clone());
         self.event_frames_received.fetch_add(1, Ordering::Relaxed);
-        if subscription_id.is_none() && self.options.accept_anonymous_publications {
-            self.accept_publication(source_peer, event).await;
+        if subscription_id.is_none() {
+            if self.options.accept_anonymous_publications {
+                self.accept_publication(source_peer, event).await;
+            } else {
+                self.record_provider_violation(
+                    source_peer,
+                    ProviderViolation::OutOfFilterEvent { repeated: false },
+                );
+            }
             return;
         }
         let is_subscribed =

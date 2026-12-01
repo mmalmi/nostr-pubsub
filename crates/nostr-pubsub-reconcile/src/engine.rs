@@ -41,6 +41,7 @@ pub struct Negentropy {
     is_initiator: bool,
     last_timestamp_in: u64,
     last_timestamp_out: u64,
+    emitted_have: Vec<u64>,
 }
 
 impl Negentropy {
@@ -58,6 +59,7 @@ impl Negentropy {
             is_initiator: false,
             last_timestamp_in: 0,
             last_timestamp_out: 0,
+            emitted_have: Vec::new(),
         })
     }
 
@@ -203,36 +205,34 @@ impl Negentropy {
                     if num_ids > (query.len() / ID_SIZE) as u64 {
                         return Err(Error::ParseEndsPrematurely);
                     }
-
-                    let mut their_elems: HashSet<Id> = HashSet::with_capacity(
-                        usize::try_from(num_ids).map_err(|_| Error::BadRange)?,
-                    );
-
-                    for _ in 0..num_ids {
-                        let e: [u8; ID_SIZE] = get_byte_array(&mut query)?;
-                        their_elems.insert(Id::from_byte_array(e));
-                    }
-
-                    self.storage.iterate(lower, upper, &mut |item: Item, _| {
-                        let k: Id = item.id;
-                        if !their_elems.contains(&k) {
-                            if self.is_initiator {
-                                have_ids.push(k);
-                            }
-                        } else {
-                            their_elems.remove(&k);
-                        }
-
-                        Ok(true)
-                    })?;
+                    let count = usize::try_from(num_ids).map_err(|_| Error::BadRange)?;
 
                     if self.is_initiator {
-                        skip = true;
-
-                        for k in their_elems {
-                            need_ids.push(k);
+                        let mut their_elems: HashSet<Id> = HashSet::with_capacity(count);
+                        for _ in 0..count {
+                            let e: [u8; ID_SIZE] = get_byte_array(&mut query)?;
+                            their_elems.insert(Id::from_byte_array(e));
                         }
+                        if self.emitted_have.is_empty() && upper > lower {
+                            self.emitted_have.resize(storage_size.div_ceil(64), 0);
+                        }
+                        let emitted_have = &mut self.emitted_have;
+                        self.storage.iterate(lower, upper, &mut |item: Item, index| {
+                            let k: Id = item.id;
+                            if !their_elems.remove(&k) {
+                                let word = index / 64;
+                                let mask = 1_u64 << (index % 64);
+                                if emitted_have[word] & mask == 0 {
+                                    emitted_have[word] |= mask;
+                                    have_ids.push(k);
+                                }
+                            }
+                            Ok(true)
+                        })?;
+                        skip = true;
+                        need_ids.extend(their_elems);
                     } else {
+                        let _ = get_bytes(&mut query, count * ID_SIZE)?;
                         // do_skip
                         if skip {
                             skip = false;

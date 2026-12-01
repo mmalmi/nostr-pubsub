@@ -129,6 +129,8 @@ pub struct FipsInvWantTcpDriver {
     connections: HashMap<ConnectionId, TrackedConnection>,
     active: BTreeMap<String, ConnectionId>,
     queues: BTreeMap<String, PeerQueue>,
+    read_cursor: usize,
+    write_cursor: usize,
 }
 
 impl FipsInvWantTcpDriver {
@@ -164,6 +166,8 @@ impl FipsInvWantTcpDriver {
             connections: HashMap::new(),
             active: BTreeMap::new(),
             queues: BTreeMap::new(),
+            read_cursor: 0,
+            write_cursor: 0,
         })
     }
 
@@ -382,7 +386,7 @@ impl FipsInvWantTcpDriver {
             self.queues.remove(&peer);
             if self.active.contains_key(&peer) {
                 let actions = self.stream.peer_connected(&peer, now_ms)?;
-                self.apply_actions(actions, &mut report.deliveries)?;
+                self.apply_actions_isolated(actions, &mut report.deliveries).await;
             }
         }
         Ok(())
@@ -394,21 +398,34 @@ impl FipsInvWantTcpDriver {
         report: &mut FipsInvWantTcpDriveReport,
     ) -> Result<()> {
         let connected = self.active.keys().cloned().collect::<Vec<_>>();
-        let streams = self
+        let mut streams = self
             .active
             .iter()
             .map(|(peer, id)| (peer.clone(), *id))
             .collect::<Vec<_>>();
+        if streams.len() > 1 {
+            let offset = self.read_cursor % streams.len();
+            streams.rotate_left(offset);
+            self.read_cursor = self.read_cursor.wrapping_add(1);
+        }
         let mut budget = self.options.max_io_bytes_per_drive;
-        for (peer, id) in streams {
+        'streams: for (peer, id) in streams {
             let mut turns = 0;
             while turns < MAX_READY_INPUT_TURNS {
                 if self.stream.has_ready_input(&peer) {
-                    let actions = self
+                    if let Ok(actions) = self
                         .stream
                         .receive_bytes(&peer, &[], connected.clone(), now_ms)
-                        .await?;
-                    self.apply_actions(actions, &mut report.deliveries)?;
+                        .await
+                    {
+                        self.apply_actions_isolated(actions, &mut report.deliveries)
+                            .await;
+                    } else {
+                        if let Some(identity) = self.tcp.peer(id) {
+                            let _ = self.abort_peer(identity).await;
+                        }
+                        continue 'streams;
+                    }
                     turns += 1;
                     continue;
                 }
@@ -433,11 +450,19 @@ impl FipsInvWantTcpDriver {
                 }
                 budget -= bytes.len();
                 report.stream_bytes_read = report.stream_bytes_read.saturating_add(bytes.len());
-                let actions = self
+                if let Ok(actions) = self
                     .stream
                     .receive_bytes(&peer, &bytes, connected.clone(), now_ms)
-                    .await?;
-                self.apply_actions(actions, &mut report.deliveries)?;
+                    .await
+                {
+                    self.apply_actions_isolated(actions, &mut report.deliveries)
+                        .await;
+                } else {
+                    if let Some(identity) = self.tcp.peer(id) {
+                        let _ = self.abort_peer(identity).await;
+                    }
+                    continue 'streams;
+                }
                 turns += 1;
             }
         }
@@ -449,14 +474,26 @@ impl FipsInvWantTcpDriver {
         now_ms: u64,
         report: &mut FipsInvWantTcpDriveReport,
     ) -> Result<()> {
-        let streams = self
+        let mut streams = self
             .active
             .iter()
             .map(|(peer, id)| (peer.clone(), *id))
             .collect::<Vec<_>>();
+        let stream_count = streams.len();
+        if stream_count > 1 {
+            let offset = self.write_cursor % stream_count;
+            streams.rotate_left(offset);
+            self.write_cursor = self.write_cursor.wrapping_add(1);
+        }
+        let per_peer_budget = if stream_count > 1 {
+            (self.options.max_io_bytes_per_drive / stream_count).max(STREAM_IO_CHUNK_BYTES)
+        } else {
+            self.options.max_io_bytes_per_drive
+        };
         let mut budget = self.options.max_io_bytes_per_drive;
         for (peer, id) in streams {
-            while budget > 0 {
+            let mut peer_budget = per_peer_budget.min(budget);
+            while peer_budget > 0 && budget > 0 {
                 let chunk = self
                     .queues
                     .get(&peer)
@@ -464,7 +501,7 @@ impl FipsInvWantTcpDriver {
                     .map(|record| {
                         let end = record
                             .offset
-                            .saturating_add(STREAM_IO_CHUNK_BYTES.min(budget))
+                            .saturating_add(STREAM_IO_CHUNK_BYTES.min(peer_budget).min(budget))
                             .min(record.bytes.len());
                         record.bytes[record.offset..end].to_vec()
                     });
@@ -480,6 +517,7 @@ impl FipsInvWantTcpDriver {
                     break;
                 }
                 budget -= accepted;
+                peer_budget = peer_budget.saturating_sub(accepted);
                 report.stream_bytes_written = report.stream_bytes_written.saturating_add(accepted);
                 let queue = self.queues.get_mut(&peer).expect("queue still exists");
                 let record = queue.records.front_mut().expect("record still exists");
@@ -515,6 +553,48 @@ impl FipsInvWantTcpDriver {
                 .map_err(|error| storage_error("close TCP/FIPS pubsub stream", error))?;
         }
         Ok(())
+    }
+
+    async fn apply_actions_isolated(
+        &mut self,
+        actions: Vec<FipsInvWantStreamAction>,
+        deliveries: &mut Vec<QueryEvent>,
+    ) {
+        let mut overflowed = BTreeSet::new();
+        for action in actions {
+            match action {
+                FipsInvWantStreamAction::Deliver(event) => deliveries.push(*event),
+                FipsInvWantStreamAction::Send { peer_id, record } => {
+                    if overflowed.contains(&peer_id) {
+                        continue;
+                    }
+                    let existing = self.queues.get(&peer_id);
+                    let at_peer_limit =
+                        existing.is_none() && self.queues.len() >= self.options.max_peers;
+                    let records = existing.map_or(0, |queue| queue.records.len());
+                    let bytes = existing.map_or(0, |queue| queue.bytes);
+                    if at_peer_limit
+                        || records.saturating_add(1) > self.options.max_queued_records_per_peer
+                        || bytes.saturating_add(record.len())
+                            > self.options.max_queued_bytes_per_peer
+                    {
+                        overflowed.insert(peer_id);
+                        continue;
+                    }
+                    let queue = self.queues.entry(peer_id).or_default();
+                    queue.bytes = queue.bytes.saturating_add(record.len());
+                    queue.records.push_back(QueuedRecord {
+                        bytes: record,
+                        offset: 0,
+                    });
+                }
+            }
+        }
+        for peer in overflowed {
+            if let Ok(identity) = PeerIdentity::from_npub(&peer) {
+                let _ = self.abort_peer(identity).await;
+            }
+        }
     }
 
     fn apply_actions(

@@ -12,7 +12,7 @@ static NEXT_CURSOR_ID: AtomicU64 = AtomicU64::new(1);
 
 use nostr::Timestamp;
 
-use crate::{EventId, Filter, MatchEventOptions, PubsubError, QueryEvent, Result, SourceId};
+use crate::{EventId, Filter, PubsubError, QueryEvent, Result, SourceId, filter_matches_event};
 
 /// Opaque generation of one requested history page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,7 +155,7 @@ impl HistoryCursor {
         };
         let value = event.event.as_event();
         if event.source.id != self.source
-            || !self.filter.match_event(value, MatchEventOptions::new())
+            || !filter_matches_event(&self.filter, value)
             || page.seen.contains(&value.id)
         {
             return false;

@@ -9,7 +9,7 @@ impl InvWantMesh {
         self.prune(now_ms);
         let event = verified.into_event();
         let (_, payload_bytes) = self.validate_verified_event(&event)?;
-        self.store_event(event, payload_bytes, now_ms);
+        self.store_event(event, payload_bytes, self.options.max_hops, now_ms);
         Ok(())
     }
 
@@ -22,7 +22,11 @@ impl InvWantMesh {
         self.cache_order
             .iter()
             .filter_map(|event_id| {
-                let cached = self.cached_events.get(event_id)?;
+                let cached = self.cached_events.get_mut(event_id)?;
+                if cached.remaining_hop_limit == 0 {
+                    return None;
+                }
+                cached.served_peers.remove(peer_id);
                 Some(InvWantAction::Send {
                     peer_id: peer_id.to_string(),
                     message: InvWantWireMessage::Inventory {
@@ -30,7 +34,7 @@ impl InvWantMesh {
                         event_kind: u16::from(cached.event.kind),
                         payload_bytes: u32::try_from(cached.payload_bytes)
                             .expect("cached payload size originated as u32"),
-                        hop_limit: self.options.max_hops,
+                        hop_limit: cached.remaining_hop_limit,
                     },
                 })
             })
@@ -48,7 +52,7 @@ impl InvWantMesh {
         let event = verified.into_event();
         let (event_id, payload_bytes) = self.validate_verified_event(&event)?;
         let event_kind = u16::from(event.kind);
-        self.store_event(event, payload_bytes, now_ms);
+        self.store_event(event, payload_bytes, self.options.max_hops, now_ms);
         if !self.remember_inventory(&event_id, now_ms) {
             return Ok(Vec::new());
         }
@@ -75,7 +79,7 @@ impl InvWantMesh {
         let event = verified.into_event();
         let (event_id, payload_bytes) = self.validate_verified_event(&event)?;
         let event_kind = u16::from(event.kind);
-        self.store_event(event, payload_bytes, now_ms);
+        self.store_event(event, payload_bytes, self.options.max_hops, now_ms);
         Ok(vec![InvWantAction::Send {
             peer_id: peer_id.to_string(),
             message: InvWantWireMessage::Inventory {

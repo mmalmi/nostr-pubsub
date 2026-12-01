@@ -148,6 +148,12 @@ impl PeerReputation {
         if config.scope.trim().is_empty() {
             return Err(validation("peer reputation scope must not be empty"));
         }
+        if !config.policy.overmute_threshold.is_finite() || config.policy.overmute_threshold <= 0.0
+        {
+            return Err(validation(
+                "peer reputation overmute_threshold must be finite and positive",
+            ));
+        }
         if config.trusted_raters.len() > PEER_REPUTATION_MAX_TRUSTED_RATERS {
             return Err(validation(format!(
                 "peer reputation trusted raters exceed {PEER_REPUTATION_MAX_TRUSTED_RATERS}"
@@ -235,9 +241,9 @@ impl PeerReputation {
     /// Supplying time explicitly keeps retention and future-skew decisions
     /// deterministic for virtual-clock runtimes and simulations.
     pub fn ingest_event_at(&mut self, event: &Event, now_secs: u64) -> Result<bool> {
-        let pruned = self.prune_memory(now_secs);
+        let (_, pruned_authorized) = self.prune_memory(now_secs);
         let (accepted, projection_may_change) = self.consider_event(event, now_secs);
-        if pruned > 0 || projection_may_change {
+        if pruned_authorized || projection_may_change {
             self.rebuild()?;
         }
         Ok(accepted)
@@ -255,9 +261,9 @@ impl PeerReputation {
         event: &VerifiedEvent,
         now_secs: u64,
     ) -> Result<bool> {
-        let pruned = self.prune_memory(now_secs);
+        let (_, pruned_authorized) = self.prune_memory(now_secs);
         let (accepted, projection_may_change) = self.consider_verified_event(event, now_secs);
-        if pruned > 0 || projection_may_change {
+        if pruned_authorized || projection_may_change {
             self.rebuild()?;
         }
         Ok(accepted)
@@ -276,7 +282,7 @@ impl PeerReputation {
         events: impl IntoIterator<Item = &'a Event>,
         now_secs: u64,
     ) -> Result<usize> {
-        let pruned = self.prune_memory(now_secs);
+        let (_, pruned_authorized) = self.prune_memory(now_secs);
         let mut changed = 0usize;
         let mut projection_may_change = false;
         for event in events {
@@ -284,7 +290,7 @@ impl PeerReputation {
             changed += usize::from(accepted);
             projection_may_change |= event_may_change_projection;
         }
-        if pruned > 0 || projection_may_change {
+        if pruned_authorized || projection_may_change {
             self.rebuild()?;
         }
         Ok(changed)
@@ -296,7 +302,7 @@ impl PeerReputation {
         events: impl IntoIterator<Item = &'a VerifiedEvent>,
         now_secs: u64,
     ) -> Result<usize> {
-        let pruned = self.prune_memory(now_secs);
+        let (_, pruned_authorized) = self.prune_memory(now_secs);
         let mut changed = 0usize;
         let mut projection_may_change = false;
         for event in events {
@@ -305,7 +311,7 @@ impl PeerReputation {
             changed += usize::from(accepted);
             projection_may_change |= event_may_change_projection;
         }
-        if pruned > 0 || projection_may_change {
+        if pruned_authorized || projection_may_change {
             self.rebuild()?;
         }
         Ok(changed)
@@ -314,8 +320,8 @@ impl PeerReputation {
     /// Removes expired, far-future, and over-budget ratings, then rebuilds the
     /// shared policy projection when anything was forgotten.
     pub fn prune(&mut self, now_secs: u64) -> Result<usize> {
-        let removed = self.prune_memory(now_secs);
-        if removed > 0 {
+        let (removed, pruned_authorized) = self.prune_memory(now_secs);
+        if pruned_authorized {
             self.rebuild()?;
         }
         Ok(removed)
@@ -368,6 +374,9 @@ impl PeerReputation {
         };
         rating.rater = event_author;
         rating.subject = subject.to_hex();
+        rating.evidence.clear();
+        rating.reason = None;
+        rating.tags.clear();
         let projection_may_change = self.rater_is_authorized(&rating.rater);
         let key = PeerRatingKey {
             rater: rating.rater.clone(),
@@ -402,10 +411,13 @@ impl PeerReputation {
         let limits_exceeded = self.latest.len() > PEER_RATING_MAX_ENTRIES
             || self.entries_by_rater.get(&key.rater).copied().unwrap_or(0)
                 > PEER_RATING_MAX_ENTRIES_PER_RATER;
-        if limits_exceeded {
-            self.enforce_entry_limits();
+        let authorized_evicted = if limits_exceeded {
+            let evicted = self.enforce_entry_limits();
             self.rebuild_entry_counts();
-        }
+            evicted
+        } else {
+            false
+        };
         let retained = self
             .latest
             .get(&key)
@@ -416,17 +428,25 @@ impl PeerReputation {
             .saturating_add(u64::from(retained));
         (
             retained,
-            (retained && projection_may_change) || limits_exceeded,
+            (retained && projection_may_change) || authorized_evicted,
         )
     }
 
-    fn prune_memory(&mut self, now_secs: u64) -> usize {
+    fn prune_memory(&mut self, now_secs: u64) -> (usize, bool) {
         if self.next_prune_at_secs.is_none_or(|next| now_secs < next) {
-            return 0;
+            return (0, false);
         }
         let before = self.latest.len();
-        self.latest
-            .retain(|_, stored| rating_time_is_valid(stored.rating.created_at, now_secs));
+        let mut removed_authorized = false;
+        let root = &self.root;
+        let trusted_raters = &self.trusted_raters;
+        self.latest.retain(|key, stored| {
+            let keep = rating_time_is_valid(stored.rating.created_at, now_secs);
+            if !keep && (key.rater == *root || trusted_raters.contains(&key.rater)) {
+                removed_authorized = true;
+            }
+            keep
+        });
         let removed = before.saturating_sub(self.latest.len());
         if removed > 0 {
             self.rebuild_entry_counts();
@@ -442,11 +462,11 @@ impl PeerReputation {
                     .saturating_add(1)
             })
             .min();
-        removed
+        (removed, removed_authorized)
     }
 
-    fn enforce_entry_limits(&mut self) {
-        self.enforce_entry_limits_with(PEER_RATING_MAX_ENTRIES, PEER_RATING_MAX_ENTRIES_PER_RATER);
+    fn enforce_entry_limits(&mut self) -> bool {
+        self.enforce_entry_limits_with(PEER_RATING_MAX_ENTRIES, PEER_RATING_MAX_ENTRIES_PER_RATER)
     }
 
     fn rebuild_entry_counts(&mut self) {
@@ -460,7 +480,12 @@ impl PeerReputation {
         rater == self.root || self.trusted_raters.contains(rater)
     }
 
-    fn enforce_entry_limits_with(&mut self, max_entries: usize, max_entries_per_rater: usize) {
+    fn enforce_entry_limits_with(
+        &mut self,
+        max_entries: usize,
+        max_entries_per_rater: usize,
+    ) -> bool {
+        let mut removed_authorized = false;
         let mut by_rater = BTreeMap::<String, Vec<(u64, String, PeerRatingKey)>>::new();
         for (key, stored) in &self.latest {
             by_rater.entry(key.rater.clone()).or_default().push((
@@ -476,12 +501,14 @@ impl PeerReputation {
             remove.extend(entries.iter().take(excess).map(|(_, _, key)| key.clone()));
         }
         for key in remove {
-            self.latest.remove(&key);
+            if self.latest.remove(&key).is_some() && self.rater_is_authorized(&key.rater) {
+                removed_authorized = true;
+            }
         }
 
         let excess = self.latest.len().saturating_sub(max_entries);
         if excess == 0 {
-            return;
+            return removed_authorized;
         }
         // Retained ratings from unconfigured raters remain inert and cannot
         // displace ratings from the local root or its explicit trust anchors.
@@ -498,9 +525,12 @@ impl PeerReputation {
             })
             .collect::<Vec<_>>();
         oldest.sort();
-        for (_, _, _, key) in oldest.into_iter().take(excess) {
-            self.latest.remove(&key);
+        for (authorized, _, _, key) in oldest.into_iter().take(excess) {
+            if self.latest.remove(&key).is_some() && authorized {
+                removed_authorized = true;
+            }
         }
+        removed_authorized
     }
 
     fn rebuild(&mut self) -> Result<()> {
@@ -514,7 +544,13 @@ impl PeerReputation {
             .latest
             .values()
             .filter(|stored| self.rater_is_authorized(&stored.rating.rater))
-            .map(|stored| stored.rating.clone())
+            .map(|stored| {
+                let mut rating = stored.rating.clone();
+                // Use the unique signed event ID so a rater cannot suppress
+                // another rater's rating in SocialGraph::apply_ratings via UUID collision.
+                rating.id.clone_from(&stored.event_id);
+                rating
+            })
             .collect::<Vec<_>>();
         if !ratings.is_empty() {
             graph

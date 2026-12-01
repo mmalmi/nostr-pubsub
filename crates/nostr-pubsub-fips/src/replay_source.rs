@@ -150,7 +150,10 @@ async fn serve(inner: Arc<ClientInner>, request: ReplayRequest) {
                 inner.inventory_frame(vec![id.clone()], &event, inner.options.max_hops)
             }
             ReplayQuery::Event(id) => {
-                let Some(subscription) = matches.first() else {
+                let Some(subscription) = matches
+                    .iter()
+                    .find(|subscription| !crate::feed::is_public_feed_id(&subscription.subscription_id))
+                else {
                     continue;
                 };
                 if event.as_event().id != *id {

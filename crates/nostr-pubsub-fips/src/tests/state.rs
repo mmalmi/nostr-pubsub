@@ -63,6 +63,9 @@ fn pending_want_retries_with_backoff_then_expires() {
             .to_bech32()
             .expect("encode provider npub"),
         subscription_ids: vec!["live".to_string()],
+        event_kind: Kind::TextNote.as_u16(),
+        payload_bytes: 128,
+        hop_limit: 8,
         requested: true,
     };
     let mut pending = PendingWants::new(8, 8);
@@ -71,9 +74,6 @@ fn pending_want_retries_with_backoff_then_expires() {
         PendingInventory {
             selected: provider.clone(),
             alternatives: std::collections::VecDeque::new(),
-            event_kind: Kind::TextNote.as_u16(),
-            payload_bytes: 128,
-            hop_limit: 8,
             requested_at_ms: 100,
             retry_count: 0,
         },
@@ -211,12 +211,12 @@ fn pending_inventory(peer: &str) -> PendingInventory {
         selected: InventoryProvider {
             peer_npub: peer.to_string(),
             subscription_ids: vec!["live".to_string()],
+            event_kind: 1,
+            payload_bytes: 128,
+            hop_limit: 8,
             requested: true,
         },
         alternatives: std::collections::VecDeque::new(),
-        event_kind: 1,
-        payload_bytes: 128,
-        hop_limit: 8,
         requested_at_ms: 100,
         retry_count: 0,
     }

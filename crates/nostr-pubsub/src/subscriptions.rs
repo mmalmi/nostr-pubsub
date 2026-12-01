@@ -148,11 +148,17 @@ struct StoredPeerSubscription {
     contribution: SubscriptionContribution,
 }
 
+const MAX_SUBSCRIPTION_ID_BYTES: usize = 256;
+const MAX_SUBSCRIPTION_REQ_BYTES: usize = 64 * 1024;
+const MAX_PEER_REQ_BYTES: usize = 256 * 1024;
+const MAX_TOTAL_REQ_BYTES: usize = 16 * 1024 * 1024;
+
 #[derive(Debug, Clone, Default)]
 struct PeerSubscriptionSet {
     subscriptions: BTreeMap<String, StoredPeerSubscription>,
     order: VecDeque<String>,
     filter_count: usize,
+    encoded_req_bytes: usize,
 }
 
 impl PeerSubscriptionSet {
@@ -166,6 +172,9 @@ impl PeerSubscriptionSet {
         self.order.retain(|id| id != &subscription_id);
         self.order.push_back(subscription_id.clone());
         self.filter_count = self.filter_count.saturating_add(contribution.filter_count);
+        self.encoded_req_bytes = self
+            .encoded_req_bytes
+            .saturating_add(contribution.encoded_req_bytes);
         let replaced = self.subscriptions.insert(
             subscription_id,
             StoredPeerSubscription {
@@ -177,6 +186,9 @@ impl PeerSubscriptionSet {
             self.filter_count = self
                 .filter_count
                 .saturating_sub(old.contribution.filter_count);
+            self.encoded_req_bytes = self
+                .encoded_req_bytes
+                .saturating_sub(old.contribution.encoded_req_bytes);
         }
         let evicted = if replaced.is_none() {
             self.evict_oldest_over_limit(limits.max_subscriptions_per_peer)
@@ -192,6 +204,9 @@ impl PeerSubscriptionSet {
         self.filter_count = self
             .filter_count
             .saturating_sub(removed.contribution.filter_count);
+        self.encoded_req_bytes = self
+            .encoded_req_bytes
+            .saturating_sub(removed.contribution.encoded_req_bytes);
         Some(removed)
     }
 
@@ -204,6 +219,9 @@ impl PeerSubscriptionSet {
                 self.filter_count = self
                     .filter_count
                     .saturating_sub(removed.contribution.filter_count);
+                self.encoded_req_bytes = self
+                    .encoded_req_bytes
+                    .saturating_sub(removed.contribution.encoded_req_bytes);
                 return Some(removed);
             }
         }
@@ -365,6 +383,12 @@ impl PubsubPeerSubscriptionStore {
                     .to_string(),
             ));
         }
+        if subscription.subscription_id.len() > MAX_SUBSCRIPTION_ID_BYTES {
+            return Err(PubsubError::Validation(format!(
+                "subscription id has {} bytes, limit is {MAX_SUBSCRIPTION_ID_BYTES}",
+                subscription.subscription_id.len()
+            )));
+        }
         if subscription.filters.len() > self.limits.max_filters_per_subscription {
             return Err(PubsubError::Validation(format!(
                 "subscription {} has {} filters, limit is {}",
@@ -374,6 +398,54 @@ impl PubsubPeerSubscriptionStore {
             )));
         }
         let added = subscription_contribution(&subscription)?;
+        if added.encoded_req_bytes > MAX_SUBSCRIPTION_REQ_BYTES {
+            return Err(PubsubError::Validation(format!(
+                "subscription {} encoded REQ is {} bytes, limit is {MAX_SUBSCRIPTION_REQ_BYTES}",
+                subscription.subscription_id, added.encoded_req_bytes
+            )));
+        }
+        let existing_peer = self.peers.get(&peer_id);
+        let replaced_bytes = existing_peer
+            .and_then(|peer| peer.subscriptions.get(&subscription.subscription_id))
+            .map_or(0, |old| old.contribution.encoded_req_bytes);
+        let evicted_sub_bytes = existing_peer
+            .filter(|peer| {
+                !peer.subscriptions.contains_key(&subscription.subscription_id)
+                    && peer.subscriptions.len() >= self.limits.max_subscriptions_per_peer
+            })
+            .and_then(|peer| peer.order.front().and_then(|id| peer.subscriptions.get(id)))
+            .map_or(0, |old| old.contribution.encoded_req_bytes);
+        let peer_bytes_after = existing_peer
+            .map_or(0, |peer| peer.encoded_req_bytes)
+            .saturating_sub(replaced_bytes)
+            .saturating_sub(evicted_sub_bytes)
+            .saturating_add(added.encoded_req_bytes);
+        if peer_bytes_after > MAX_PEER_REQ_BYTES {
+            return Err(PubsubError::Validation(format!(
+                "peer retained subscriptions would reach {peer_bytes_after} bytes, limit is {MAX_PEER_REQ_BYTES}"
+            )));
+        }
+        let evicted_peer_bytes =
+            if existing_peer.is_none() && self.peers.len() >= self.limits.max_peers {
+                self.peer_order
+                    .front()
+                    .and_then(|oldest| self.peers.get(oldest))
+                    .map_or(0, |peer| peer.encoded_req_bytes)
+            } else {
+                0
+            };
+        let total_bytes_after = self
+            .retained
+            .encoded_req_bytes
+            .saturating_sub(replaced_bytes)
+            .saturating_sub(evicted_sub_bytes)
+            .saturating_sub(evicted_peer_bytes)
+            .saturating_add(added.encoded_req_bytes);
+        if total_bytes_after > MAX_TOTAL_REQ_BYTES {
+            return Err(PubsubError::Validation(format!(
+                "total retained subscriptions would reach {total_bytes_after} bytes, limit is {MAX_TOTAL_REQ_BYTES}"
+            )));
+        }
 
         let is_new_peer = !self.peers.contains_key(&peer_id);
         self.touch_peer(peer_id.clone());

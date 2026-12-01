@@ -191,8 +191,12 @@ pub fn private_peer_event(event: &VerifiedEvent) -> bool {
         || (event.kind == Kind::Custom(37368)
             && event.tags.iter().any(|tag| {
                 let tag = tag.as_slice();
-                tag.first().map(String::as_str) == Some("type")
-                    && tag.get(1).map(String::as_str) == Some("group_roster")
+                (tag.first().map(String::as_str) == Some("type")
+                    && tag.get(1).map(String::as_str) == Some("group_roster"))
+                    || (tag.first().map(String::as_str) == Some("d")
+                        && tag
+                            .get(1)
+                            .is_some_and(|value| value.starts_with("group_roster")))
             }))
 }
 

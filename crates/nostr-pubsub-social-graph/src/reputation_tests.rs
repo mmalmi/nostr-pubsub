@@ -700,8 +700,8 @@ fn untrusted_rating_flood_snapshot_stays_bounded_and_accounts_rebuild_entries() 
             trusted_roots: 1,
             rating_events_considered: events.len() as u64,
             retained_rating_updates: events.len() as u64,
-            graph_rebuilds: 1,
-            graph_rebuild_rating_entries: PEER_RATING_MAX_ENTRIES_PER_RATER as u64,
+            graph_rebuilds: 0,
+            graph_rebuild_rating_entries: 0,
         }
     );
 }

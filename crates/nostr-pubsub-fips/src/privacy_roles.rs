@@ -148,7 +148,7 @@ impl ClientRole {
         match self {
             Self::Full => true,
             Self::Receiver(authors) => {
-                !is_private(event.as_event().kind.as_u16())
+                !crate::feed::private_peer_event(event)
                     && authors.contains(&event.as_event().pubkey)
             }
             Self::Discovery(_) | Self::Publisher => false,

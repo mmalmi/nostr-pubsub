@@ -271,31 +271,26 @@ impl ClientInner {
             return;
         };
         let key = (npub.clone(), id.clone());
-        if feeds.remote.len() >= feeds.max_remote || feeds.remote.contains_key(&key) {
+        let peer_feeds = feeds.remote.keys().filter(|(p, _)| p == &npub).count();
+        if feeds.remote.len() >= feeds.max_remote
+            || peer_feeds >= self.options.max_active_subscriptions.saturating_add(1)
+            || feeds.remote.contains_key(&key)
+        {
             return;
         }
-        let evicted = self
+        let Ok(evicted) = self
             .peer_subscriptions
             .lock()
             .map_err(|_| poisoned("FIPS peer subscription state"))
             .and_then(|mut subscriptions| {
-                subscriptions.upsert_filters(
-                    SourceId::new(npub.clone()),
-                    id.clone(),
-                    filters.to_vec(),
-                )
-            });
-        match evicted {
-            Ok(Some(evicted)) => {
-                feeds
-                    .remote
-                    .remove(&(npub.clone(), evicted.subscription_id.clone()));
-                feeds
-                    .sync
-                    .cancel(Some(&npub), Some(&evicted.subscription_id), None, true);
-            }
-            Ok(None) => {}
-            Err(_) => return,
+                subscriptions.upsert_filters(SourceId::new(npub.clone()), id.clone(), filters.to_vec())
+            })
+        else {
+            return;
+        };
+        if let Some(evicted) = evicted {
+            feeds.remote.remove(&(npub.clone(), evicted.subscription_id.clone()));
+            feeds.sync.cancel(Some(&npub), Some(&evicted.subscription_id), None, true);
         }
         let mut records = feeds.published.ordered().cloned().collect::<Vec<_>>();
         let (owner, snapshot) =
@@ -480,6 +475,17 @@ impl ClientInner {
             .collect()
     }
 
+    pub(super) fn close_remote_feed(&self, peer: &str, subscription_id: &str) {
+        if let Ok(mut feeds) = self.feeds.lock() {
+            feeds
+                .remote
+                .remove(&(peer.to_string(), subscription_id.to_string()));
+            feeds
+                .sync
+                .cancel(Some(peer), Some(subscription_id), None, true);
+        }
+    }
+
     /// A feed offer the peer now wants.
     pub(super) fn feed_answer(
         &self,
@@ -487,9 +493,13 @@ impl ClientInner {
         event_id: &EventId,
     ) -> Option<(SubscriptionId, VerifiedEvent)> {
         let feeds = self.feeds.lock().ok()?;
+        let subscriptions = self.peer_subscriptions.lock().ok()?;
+        let source_id = SourceId::new(peer);
         feeds.remote.iter().find_map(|((remote_peer, id), feed)| {
             let event = feed.offered.get(event_id)?;
-            (remote_peer == peer && exportable(&self.role, event))
+            (remote_peer == peer
+                && subscriptions.subscription(&source_id, id).is_some()
+                && exportable(&self.role, event))
                 .then(|| (SubscriptionId::new(id.clone()), event.clone()))
         })
     }

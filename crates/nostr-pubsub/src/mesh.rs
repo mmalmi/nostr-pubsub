@@ -22,6 +22,8 @@ pub const DEFAULT_INV_WANT_MAX_WIRE_BYTES: usize = DEFAULT_INV_WANT_MAX_EVENT_BY
 const DEFAULT_ROUTE_TTL_MS: u64 = 2 * 60 * 1_000;
 const DEFAULT_EVENT_TTL_MS: u64 = 10 * 60 * 1_000;
 const MAX_UPSTREAM_PROVIDERS_PER_EVENT: usize = 3;
+const MAX_CACHED_WANTS_PER_PEER: u8 = 4;
+const MAX_SERVED_PEERS_PER_CACHED_EVENT: usize = 256;
 const MAX_TRACKED_PEER_BEHAVIORS: usize = 4_096;
 const MIN_PEER_BEHAVIOR_SAMPLES: u32 = 3;
 const VALID_FRAME_REWARD: i32 = 20;
@@ -114,14 +116,19 @@ pub enum InvWantAction {
     },
 }
 
-#[derive(Debug, Clone)]
-struct UpstreamRoute {
-    peer_id: String,
-    alternate_peers: BTreeSet<String>,
-    transport_disrupted_peers: BTreeSet<String>,
+#[derive(Debug, Clone, Copy)]
+struct ProviderClaim {
     event_kind: u16,
     payload_bytes: u32,
     hop_limit: u8,
+}
+
+#[derive(Debug, Clone)]
+struct UpstreamRoute {
+    peer_id: String,
+    providers: BTreeMap<String, ProviderClaim>,
+    delivered_peers: BTreeSet<String>,
+    transport_disrupted_peers: BTreeSet<String>,
     expires_at_ms: u64,
     fulfilled: bool,
 }
@@ -269,9 +276,10 @@ impl InvWantMesh {
     /// answered the want.
     pub fn dismiss_frame(&mut self, peer_id: &str, event_id: &str) {
         if let Some(route) = self.upstream_routes.get_mut(event_id)
-            && (route.peer_id == peer_id || route.alternate_peers.contains(peer_id))
+            && route.providers.contains_key(peer_id)
         {
             route.fulfilled = true;
+            route.delivered_peers.insert(peer_id.to_string());
             route.transport_disrupted_peers.clear();
             self.remove_pending_event(event_id);
         }
@@ -286,7 +294,7 @@ impl InvWantMesh {
             return false;
         };
         !route.fulfilled
-            && (route.peer_id == peer_id || route.alternate_peers.contains(peer_id))
+            && route.providers.contains_key(peer_id)
             && route.transport_disrupted_peers.insert(peer_id.to_string())
     }
 
@@ -299,7 +307,7 @@ impl InvWantMesh {
         self.prune(now_ms);
         let (event_id, payload_bytes) = self.validate_event(&event)?;
         let event_kind = u16::from(event.kind);
-        self.store_event(event, payload_bytes, now_ms);
+        self.store_event(event, payload_bytes, self.options.max_hops, now_ms);
         if !self.remember_inventory(&event_id, now_ms) {
             return Ok(Vec::new());
         }
@@ -324,7 +332,7 @@ impl InvWantMesh {
         self.prune(now_ms);
         let (event_id, payload_bytes) = self.validate_event(&event)?;
         let event_kind = u16::from(event.kind);
-        self.store_event(event, payload_bytes, now_ms);
+        self.store_event(event, payload_bytes, self.options.max_hops, now_ms);
         Ok(vec![InvWantAction::Send {
             peer_id: peer_id.to_string(),
             message: InvWantWireMessage::Inventory {
@@ -387,6 +395,11 @@ impl InvWantMesh {
         } = inventory;
         validate_event_id(&event_id)?;
         self.validate_kind(event_kind)?;
+        if payload_bytes == 0 {
+            return Err(validation(
+                "inv/want payload size must be greater than zero",
+            ));
+        }
         self.validate_event_len(payload_bytes as usize)?;
         if hop_limit == 0 {
             return Ok(Vec::new());
@@ -397,56 +410,98 @@ impl InvWantMesh {
                 self.options.max_hops
             )));
         }
-        if self.cached_events.contains_key(&event_id) {
+        if self.cached_events.contains_key(&event_id) || self.delivered_events.contains_key(&event_id)
+        {
             return Ok(Vec::new());
         }
-        if !self.remember_inventory(&event_id, now_ms) {
-            let Some(route) = self.upstream_routes.get_mut(&event_id) else {
-                return Ok(Vec::new());
-            };
-            if route.fulfilled {
-                return Ok(Vec::new());
-            }
-            if route.event_kind != event_kind || route.payload_bytes != payload_bytes {
-                return Err(validation(
-                    "retried inv/want inventory changed kind or size",
-                ));
-            }
-            route.hop_limit = route.hop_limit.max(hop_limit);
-            if route.peer_id != source_peer && !route.alternate_peers.contains(source_peer) {
-                if route.alternate_peers.len() + 1 >= MAX_UPSTREAM_PROVIDERS_PER_EVENT {
-                    return Ok(Vec::new());
-                }
-                route.alternate_peers.insert(source_peer.to_string());
-                let extended_expiry = now_ms.saturating_add(self.options.route_ttl_ms);
-                route.expires_at_ms = extended_expiry;
-                self.seen_inventories
-                    .insert(event_id.clone(), extended_expiry);
-                self.want_forwarded
-                    .insert(event_id.clone(), extended_expiry);
-            }
-            route.transport_disrupted_peers.remove(source_peer);
-            return Ok(vec![InvWantAction::Send {
-                peer_id: source_peer.to_string(),
-                message: InvWantWireMessage::Want { event_id },
-            }]);
+        if self
+            .seen_inventories
+            .get(&event_id)
+            .is_some_and(|expiry| *expiry > now_ms)
+        {
+            return self.merge_seen_inventory(
+                source_peer,
+                event_id,
+                ProviderClaim {
+                    event_kind,
+                    payload_bytes,
+                    hop_limit,
+                },
+                now_ms,
+            );
         }
 
+        if self.peer_unfulfilled_limit_reached(source_peer) {
+            return Ok(Vec::new());
+        }
+        self.remember_inventory(&event_id, now_ms);
         let route_expiry = now_ms.saturating_add(self.options.route_ttl_ms);
         self.upstream_routes
             .entry(event_id.clone())
             .or_insert_with(|| UpstreamRoute {
                 peer_id: source_peer.to_string(),
-                alternate_peers: BTreeSet::new(),
+                providers: BTreeMap::from([(
+                    source_peer.to_string(),
+                    ProviderClaim {
+                        event_kind,
+                        payload_bytes,
+                        hop_limit,
+                    },
+                )]),
+                delivered_peers: BTreeSet::new(),
                 transport_disrupted_peers: BTreeSet::new(),
-                event_kind,
-                payload_bytes,
-                hop_limit,
                 expires_at_ms: route_expiry,
                 fulfilled: false,
             });
         self.want_forwarded.insert(event_id.clone(), route_expiry);
 
+        Ok(vec![InvWantAction::Send {
+            peer_id: source_peer.to_string(),
+            message: InvWantWireMessage::Want { event_id },
+        }])
+    }
+
+    fn merge_seen_inventory(
+        &mut self,
+        source_peer: &str,
+        event_id: String,
+        incoming: ProviderClaim,
+        now_ms: u64,
+    ) -> Result<Vec<InvWantAction>> {
+        let Some(route) = self.upstream_routes.get(&event_id) else {
+            return Ok(Vec::new());
+        };
+        if route.fulfilled {
+            return Ok(Vec::new());
+        }
+        if let Some(claim) = route.providers.get(source_peer).copied() {
+            if claim.event_kind != incoming.event_kind
+                || claim.payload_bytes != incoming.payload_bytes
+            {
+                return Err(validation(
+                    "retried inv/want inventory changed kind or size",
+                ));
+            }
+        } else if route.providers.len() >= MAX_UPSTREAM_PROVIDERS_PER_EVENT
+            || self.peer_unfulfilled_limit_reached(source_peer)
+        {
+            return Ok(Vec::new());
+        }
+        let Some(route) = self.upstream_routes.get_mut(&event_id) else {
+            return Ok(Vec::new());
+        };
+        if let Some(claim) = route.providers.get_mut(source_peer) {
+            claim.hop_limit = claim.hop_limit.max(incoming.hop_limit);
+        } else {
+            route.providers.insert(source_peer.to_string(), incoming);
+            let extended_expiry = now_ms.saturating_add(self.options.route_ttl_ms);
+            route.expires_at_ms = extended_expiry;
+            self.seen_inventories
+                .insert(event_id.clone(), extended_expiry);
+            self.want_forwarded
+                .insert(event_id.clone(), extended_expiry);
+        }
+        route.transport_disrupted_peers.remove(source_peer);
         Ok(vec![InvWantAction::Send {
             peer_id: source_peer.to_string(),
             message: InvWantWireMessage::Want { event_id },
@@ -460,7 +515,16 @@ impl InvWantMesh {
         now_ms: u64,
     ) -> Result<Vec<InvWantAction>> {
         validate_event_id(&event_id)?;
-        if let Some(cached) = self.cached_events.get(&event_id) {
+        if let Some(cached) = self.cached_events.get_mut(&event_id) {
+            let count = cached.served_peers.get(source_peer).copied().unwrap_or(0);
+            if count >= MAX_CACHED_WANTS_PER_PEER {
+                return Ok(Vec::new());
+            }
+            if count > 0 || cached.served_peers.len() < MAX_SERVED_PEERS_PER_CACHED_EVENT {
+                cached
+                    .served_peers
+                    .insert(source_peer.to_string(), count.saturating_add(1));
+            }
             return Ok(vec![InvWantAction::Send {
                 peer_id: source_peer.to_string(),
                 message: InvWantWireMessage::Frame {
@@ -525,17 +589,18 @@ impl InvWantMesh {
             .upstream_routes
             .get(event_id)
             .ok_or_else(|| validation("unsolicited inv/want frame"))?;
-        if !self.want_forwarded.contains_key(event_id)
-            || (route.peer_id != source_peer && !route.alternate_peers.contains(source_peer))
-        {
+        let Some(claim) = self
+            .want_forwarded
+            .contains_key(event_id)
+            .then(|| route.providers.get(source_peer).copied())
+            .flatten()
+        else {
             return Err(validation("inv/want frame was not requested from source"));
+        };
+        let route_fulfilled = route.fulfilled;
+        if route_fulfilled && route.delivered_peers.contains(source_peer) {
+            return Ok(Vec::new());
         }
-        let (route_kind, route_payload_bytes, route_fulfilled, route_hop_limit) = (
-            route.event_kind,
-            route.payload_bytes,
-            route.fulfilled,
-            route.hop_limit,
-        );
         let (verified_id, payload_bytes) = if verify_signature {
             self.validate_event(&event)?
         } else {
@@ -546,26 +611,28 @@ impl InvWantMesh {
                 "inv/want frame id does not match signed event id",
             ));
         }
-        if route_kind != u16::from(event.kind) || route_payload_bytes != payload_bytes {
+        let event_kind = u16::from(event.kind);
+        if claim.event_kind != event_kind || claim.payload_bytes != payload_bytes {
             return Err(validation(
                 "inv/want frame does not match announced kind or payload size",
             ));
         }
         if route_fulfilled {
+            if let Some(route) = self.upstream_routes.get_mut(event_id) {
+                route.delivered_peers.insert(source_peer.to_string());
+            }
             return Ok(Vec::new());
         }
-        self.record_peer_behavior(
-            source_peer,
-            VALID_FRAME_REWARD,
-            PeerBehaviorEvidence::ValidFrame,
-        );
-        if let Some(route) = self.upstream_routes.get_mut(event_id) {
-            route.fulfilled = true;
-            route.transport_disrupted_peers.clear();
-        }
+        self.mark_route_fulfilled(event_id, source_peer, event_kind, payload_bytes);
 
         let mut actions = Vec::new();
-        if self.remember_delivered(event_id, now_ms) {
+        let first_delivery = self.remember_delivered(event_id, now_ms);
+        if first_delivery {
+            self.record_peer_behavior(
+                source_peer,
+                VALID_FRAME_REWARD,
+                PeerBehaviorEvidence::ValidFrame,
+            );
             actions.push(InvWantAction::Deliver {
                 source_peer: source_peer.to_string(),
                 event: event.clone(),
@@ -585,20 +652,21 @@ impl InvWantMesh {
                     }),
             );
         }
-        if route_hop_limit > 1 {
+        let remaining_hops = claim.hop_limit.saturating_sub(1);
+        if first_delivery && remaining_hops > 0 {
             actions.extend(self.send_to_selected_peers(
                 peers,
                 Some(source_peer),
                 &InvWantWireMessage::Inventory {
                     event_id: event_id.to_string(),
-                    event_kind: u16::from(event.kind),
+                    event_kind,
                     payload_bytes,
-                    hop_limit: route_hop_limit - 1,
+                    hop_limit: remaining_hops,
                 },
             ));
         }
         // The cache takes the event last so the copies above are the only ones.
-        self.store_event(event, payload_bytes, now_ms);
+        self.store_event(event, payload_bytes, remaining_hops, now_ms);
         Ok(actions)
     }
 
@@ -647,6 +715,47 @@ impl InvWantMesh {
         Ok(())
     }
 
+    fn mark_route_fulfilled(
+        &mut self,
+        event_id: &str,
+        source_peer: &str,
+        event_kind: u16,
+        payload_bytes: u32,
+    ) {
+        let mut mismatched = Vec::new();
+        if let Some(route) = self.upstream_routes.get_mut(event_id) {
+            route.fulfilled = true;
+            route.delivered_peers.insert(source_peer.to_string());
+            route.transport_disrupted_peers.clear();
+            mismatched.extend(
+                route
+                    .providers
+                    .iter()
+                    .filter(|(peer, claim)| {
+                        peer.as_str() != source_peer
+                            && (claim.event_kind != event_kind
+                                || claim.payload_bytes != payload_bytes)
+                    })
+                    .map(|(peer, _)| peer.clone()),
+            );
+        }
+        for peer in mismatched {
+            self.record_invalid_message(&peer);
+        }
+    }
+
+    fn peer_unfulfilled_limit_reached(&self, peer_id: &str) -> bool {
+        if self.options.max_seen_events < 16 {
+            return false;
+        }
+        let limit = self.options.max_seen_events / 4;
+        self.upstream_routes
+            .values()
+            .filter(|route| !route.fulfilled && route.providers.contains_key(peer_id))
+            .count()
+            >= limit
+    }
+
     fn remember_inventory(&mut self, event_id: &str, now_ms: u64) -> bool {
         if self
             .seen_inventories
@@ -661,7 +770,19 @@ impl InvWantMesh {
                     break;
                 };
                 self.seen_inventories.remove(&oldest);
-                self.upstream_routes.remove(&oldest);
+                if let Some(evicted) = self.upstream_routes.remove(&oldest)
+                    && !evicted.fulfilled
+                {
+                    for peer_id in evicted.providers.keys() {
+                        if !evicted.transport_disrupted_peers.contains(peer_id) {
+                            self.record_peer_behavior(
+                                peer_id,
+                                UNSERVED_INVENTORY_PENALTY,
+                                PeerBehaviorEvidence::UnservedInventory,
+                            );
+                        }
+                    }
+                }
                 self.remove_pending_event(&oldest);
                 self.want_forwarded.remove(&oldest);
             }

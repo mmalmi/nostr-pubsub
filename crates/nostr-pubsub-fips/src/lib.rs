@@ -254,13 +254,16 @@ async fn run_default_peerfinding(
             tokio::select! {
                 delivery = subscription.recv() => {
                     let Some(delivery) = delivery else { return; };
-                    if let Err(error) = inner.retain_peer_announcement(delivery.event.clone()).await {
+                    if matches!(
+                        inner
+                            .endpoint
+                            .ingest_nostr_discovery_event(delivery.event.as_event().clone())
+                            .await,
+                        Ok(true)
+                    ) && let Err(error) = inner.retain_peer_announcement(delivery.event).await
+                    {
                         eprintln!("nostr-pubsub: failed to retain peer announcement: {error}");
                     }
-                    let _ = inner
-                        .endpoint
-                        .ingest_nostr_discovery_event(delivery.event.into_event())
-                        .await;
                 }
                 () = &mut refresh => break,
             }

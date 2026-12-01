@@ -47,7 +47,12 @@ pub(super) async fn transport_loop(
                 // Once input wins selection, finish its TCP writes and bounded
                 // application reads without cancellation by another ready branch.
                 let report = match ready {
-                    Ok(()) => driver.receive().await,
+                    Ok(()) => {
+                        let now = now_ms();
+                        driver
+                            .receive_with_filter(|peer| inner.peer_is_in_cooldown(peer, now))
+                            .await
+                    }
                     Err(error) => Err(error),
                 };
                 if let Ok(report) = report {
@@ -305,7 +310,8 @@ pub(super) async fn process_wire_report(
         inner.handle_frame(peer, &frame).await;
     }
     for (peer, frame) in inner.retry_pending_frames(now_ms()) {
-        if driver.queue_frame(peer, &frame).is_ok() {
+        if inner.validate_outbound(&peer, &frame).is_ok() && driver.queue_frame(peer, &frame).is_ok()
+        {
             inner.want_frames_sent.fetch_add(1, Ordering::Relaxed);
         }
     }

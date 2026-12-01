@@ -22,6 +22,7 @@ export class Reconciliation {
   private initiator = false;
   private finished = false;
   private busy = false;
+  private emittedHave?: Uint32Array;
 
   constructor(records: ReconciliationRecord[], filter: ReconciliationFilter, limits: ReconciliationLimits = {}) {
     const maxRecords = limits.maxRecords ?? 100_000;
@@ -102,9 +103,16 @@ export class Reconciliation {
           for (let i = 0n; i < count; i++) { const id = input.take(32); if (this.initiator) theirs.set(key(id), id); }
           if (this.initiator) {
             skip = true;
+            if (!this.emittedHave && upper > lower) this.emittedHave = new Uint32Array(Math.ceil(this.storage.items.length / 32));
             for (let i = lower; i < upper; i++) {
               const id = this.storage.items[i].id;
-              if (!theirs.delete(key(id))) have.push(id.slice());
+              if (!theirs.delete(key(id))) {
+                const word = i >>> 5, mask = 1 << (i & 31);
+                if ((this.emittedHave![word]! & mask) === 0) {
+                  this.emittedHave![word]! |= mask;
+                  have.push(id.slice());
+                }
+              }
             }
             need.push(...[...theirs.values()].map(id => id.slice()));
           } else {

@@ -314,6 +314,9 @@ impl ClientInner {
     }
 
     pub(super) fn handle_close(&self, source_id: &SourceId, subscription_id: &SubscriptionId) {
+        if crate::feed::is_public_feed_id(subscription_id.as_str()) {
+            self.close_remote_feed(&source_id.0, subscription_id.as_str());
+        }
         if let Ok(mut subscriptions) = self.peer_subscriptions.lock() {
             subscriptions.remove(source_id, &subscription_id.to_string());
         }
@@ -626,6 +629,9 @@ impl ClientInner {
         source_npub: &str,
         inventory: InventoryAdvertisement,
     ) -> Result<Option<Vec<u8>>> {
+        if matches!(self.role, crate::privacy_roles::ClientRole::Publisher) {
+            return Ok(None);
+        }
         let InventoryAdvertisement {
             subscription_ids,
             event_id,
@@ -673,14 +679,14 @@ impl ClientInner {
         let provider = InventoryProvider {
             peer_npub: source_npub.to_string(),
             subscription_ids: valid_subscription_ids,
+            event_kind,
+            payload_bytes,
+            hop_limit,
             requested: true,
         };
         let inventory = PendingInventory {
             selected: provider,
             alternatives: VecDeque::new(),
-            event_kind,
-            payload_bytes,
-            hop_limit,
             requested_at_ms: now_ms(),
             retry_count: 0,
         };
@@ -717,7 +723,7 @@ impl ClientInner {
             return Ok(None);
         }
         drop(subscriptions);
-        let pending = self
+        let hop_limit = self
             .pending_wants
             .lock()
             .map_err(|_| poisoned("FIPS pending WANT state"))?
@@ -728,10 +734,10 @@ impl ClientInner {
                 event.as_event().kind.as_u16(),
                 payload_bytes,
             );
-        let Some(pending) = pending else {
+        let Some(hop_limit) = hop_limit else {
             return Ok(None);
         };
-        Ok(Some(pending.hop_limit.saturating_sub(1)))
+        Ok(Some(hop_limit.saturating_sub(1)))
     }
 
     pub(super) fn retry_pending_frames(&self, now_ms: u64) -> Vec<(PeerIdentity, Vec<u8>)> {

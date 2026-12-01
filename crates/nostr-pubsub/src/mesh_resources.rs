@@ -22,6 +22,8 @@ pub(super) struct CachedEvent {
     pub(super) event: Event,
     pub(super) expires_at_ms: u64,
     pub(super) payload_bytes: u64,
+    pub(super) remaining_hop_limit: u8,
+    pub(super) served_peers: HashMap<String, u8>,
 }
 
 /// Raw retained-state units for deterministic memory accounting.
@@ -63,7 +65,13 @@ impl InvWantMesh {
         }
     }
 
-    pub(super) fn store_event(&mut self, event: Event, payload_bytes: u32, now_ms: u64) {
+    pub(super) fn store_event(
+        &mut self,
+        event: Event,
+        payload_bytes: u32,
+        remaining_hop_limit: u8,
+        now_ms: u64,
+    ) {
         let event_id = event.id.to_hex();
         let expires_at_ms = now_ms.saturating_add(self.options.event_ttl_ms);
         let payload_bytes = u64::from(payload_bytes);
@@ -76,6 +84,8 @@ impl InvWantMesh {
                 event,
                 expires_at_ms,
                 payload_bytes,
+                remaining_hop_limit: cached.remaining_hop_limit.max(remaining_hop_limit),
+                served_peers: HashMap::new(),
             };
             self.track_expiry(expires_at_ms);
             return;
@@ -96,6 +106,8 @@ impl InvWantMesh {
                 event,
                 expires_at_ms,
                 payload_bytes,
+                remaining_hop_limit,
+                served_peers: HashMap::new(),
             },
         );
         self.track_expiry(expires_at_ms);
@@ -113,9 +125,11 @@ impl InvWantMesh {
             .values()
             .filter(|route| !route.fulfilled && route.expires_at_ms <= now_ms)
             .flat_map(|route| {
-                std::iter::once(route.peer_id.clone())
-                    .chain(route.alternate_peers.iter().cloned())
-                    .filter(|peer| !route.transport_disrupted_peers.contains(peer))
+                route
+                    .providers
+                    .keys()
+                    .filter(|peer| !route.transport_disrupted_peers.contains(*peer))
+                    .cloned()
             })
             .collect::<Vec<_>>();
         for peer_id in unserved_peers {

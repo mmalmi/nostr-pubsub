@@ -10,6 +10,7 @@ use crate::{
 };
 
 pub const DEFAULT_FIPS_PUBSUB_MAX_FRAME_BYTES: usize = 64 * 1024;
+const MAX_SUBSCRIPTION_ID_BYTES: usize = 256;
 
 /// A supported Nostr message carried by a FIPS pubsub transport frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -353,12 +354,14 @@ fn decode_req(value: Value) -> Result<FipsPubsubWireMessage> {
     else {
         return Err(invalid_frame("expected REQ message"));
     };
+    validate_subscription_id(subscription_id.as_str())?;
+    let filters: Vec<Filter> = filters
+        .into_iter()
+        .map(std::borrow::Cow::into_owned)
+        .collect();
     Ok(FipsPubsubWireMessage::req(
         subscription_id.into_owned(),
-        filters
-            .into_iter()
-            .map(std::borrow::Cow::into_owned)
-            .collect(),
+        filters,
     ))
 }
 
@@ -367,6 +370,7 @@ fn decode_close(value: Value) -> Result<FipsPubsubWireMessage> {
     let ClientMessage::Close(subscription_id) = message else {
         return Err(invalid_frame("expected CLOSE message"));
     };
+    validate_subscription_id(subscription_id.as_str())?;
     Ok(FipsPubsubWireMessage::close(subscription_id.into_owned()))
 }
 
@@ -389,6 +393,7 @@ fn decode_delivered_event(value: Value) -> Result<FipsPubsubWireMessage> {
     else {
         return Err(invalid_frame("expected subscription EVENT message"));
     };
+    validate_subscription_id(subscription_id.as_str())?;
     Ok(FipsPubsubWireMessage::deliver(
         subscription_id.into_owned(),
         VerifiedEvent::try_from(event.into_owned())?,
@@ -431,12 +436,23 @@ fn decode_subscription_ids(fields: &[Value], index: usize) -> Result<Vec<Subscri
             let id = value
                 .as_str()
                 .ok_or_else(|| invalid_frame("INV subscription id must be a string"))?;
+            validate_subscription_id(id)?;
             if !seen.insert(id) {
                 return Err(invalid_frame("INV subscription ids must be unique"));
             }
             Ok(SubscriptionId::new(id))
         })
         .collect()
+}
+
+fn validate_subscription_id(id: &str) -> Result<()> {
+    if id.len() > MAX_SUBSCRIPTION_ID_BYTES {
+        return Err(invalid_frame(format!(
+            "subscription id has {} bytes, limit is {MAX_SUBSCRIPTION_ID_BYTES}",
+            id.len()
+        )));
+    }
+    Ok(())
 }
 
 fn decode_want(value: &Value) -> Result<FipsPubsubWireMessage> {

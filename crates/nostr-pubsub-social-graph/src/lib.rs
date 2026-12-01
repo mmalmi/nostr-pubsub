@@ -73,7 +73,10 @@ pub struct SocialGraphPolicy<B> {
 
 impl<B> SocialGraphPolicy<B> {
     #[must_use]
-    pub fn new(graph: Arc<RwLock<B>>, config: SocialGraphPolicyConfig) -> Self {
+    pub fn new(graph: Arc<RwLock<B>>, mut config: SocialGraphPolicyConfig) -> Self {
+        if !config.overmute_threshold.is_finite() || config.overmute_threshold <= 0.0 {
+            config.overmute_threshold = SocialGraphPolicyConfig::default().overmute_threshold;
+        }
         Self {
             graph,
             config,
@@ -435,7 +438,7 @@ fn decision_reason(decision: &PolicyDecision) -> Option<&str> {
 
 fn author_pubkey_for_source_policy(context: &SourcePolicyContext<'_>) -> Option<String> {
     if let Some(author_pubkey) = context.author_pubkey {
-        return Some(author_pubkey.to_owned());
+        return parse_pubkey(author_pubkey).or_else(|| Some(author_pubkey.to_owned()));
     }
 
     match context.candidate.source.kind {

@@ -435,10 +435,10 @@ impl RecordDecoder {
             return false;
         };
         let Ok(declared) = usize::try_from(u32::from_be_bytes(prefix)) else {
-            return false;
+            return true;
         };
-        declared <= self.max_record_bytes
-            && self.buffer.len() >= LENGTH_PREFIX_BYTES.saturating_add(declared)
+        declared > self.max_record_bytes
+            || self.buffer.len() >= LENGTH_PREFIX_BYTES.saturating_add(declared)
     }
 }
 

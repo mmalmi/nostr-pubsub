@@ -4,12 +4,13 @@ use async_trait::async_trait;
 use nostr::Filter;
 
 use crate::{
-    EventBus, EventSource, LiveRouteSource, NostrEventHandler, NostrEventSubscriber,
-    NostrEventSubscription, PolicyDecision, PublishReport, PubsubPolicy, PubsubProvider,
-    PubsubProviderMode, QueryOptions, QueryReport, Result, RouteQuerySource, RoutedLiveOptions,
-    RoutedLiveSubscription, RoutedQueryOptions, RoutedQueryReport, SourceCandidate, SourceHealth,
-    SourcePolicyContext, SourceRoute, VerifiedEvent, live_routes::subscribe_deduplicated_routes,
-    query_routes_with_policy, subscribe_routes_with_policy,
+    EventBus, EventPolicyContext, EventSource, LiveRouteSource, NostrEventHandler,
+    NostrEventSubscriber, NostrEventSubscription, PolicyDecision, PublishReport, PubsubPolicy,
+    PubsubProvider, PubsubProviderMode, QueryOptions, QueryReport, Result, RouteQuerySource,
+    RoutedLiveOptions, RoutedLiveSubscription, RoutedQueryOptions, RoutedQueryReport,
+    SourceCandidate, SourceHealth, SourcePolicyContext, SourceRoute, VerifiedEvent,
+    live_routes::subscribe_deduplicated_routes, query_routes_with_policy, report_parts,
+    subscribe_routes_with_policy,
 };
 
 #[derive(Clone)]
@@ -159,6 +160,22 @@ impl NostrPubsubRouter {
         event: VerifiedEvent,
         source: EventSource,
     ) -> Result<PublishReport> {
+        let event_decision = self
+            .policy
+            .check_event(EventPolicyContext {
+                event: &event,
+                source: &source,
+            })
+            .await?;
+        let (event_accepted, event_priority, event_reason) = report_parts(&event_decision);
+        if !event_accepted {
+            return Ok(PublishReport {
+                accepted: false,
+                priority: event_priority,
+                reason: event_reason,
+            });
+        }
+        let author_pubkey = event.as_event().pubkey.to_hex();
         let mut accepted = 0_usize;
         let mut attempted = 0_usize;
         let mut priority = i32::MIN;
@@ -175,7 +192,7 @@ impl NostrPubsubRouter {
                 .policy
                 .check_source(SourcePolicyContext {
                     candidate: &candidate,
-                    author_pubkey: None,
+                    author_pubkey: Some(&author_pubkey),
                     capabilities: &target.route.capabilities,
                 })
                 .await?;

@@ -33,6 +33,7 @@ mod replay;
 mod replay_source;
 mod reputation;
 mod routed;
+mod security_audit;
 mod service_retry;
 mod shutdown;
 mod state;

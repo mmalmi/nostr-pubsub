@@ -16,16 +16,18 @@ use std::{
 
 use async_trait::async_trait;
 use nostr_pubsub::{
-    EventBus, EventSource, EventVerificationCache, MatchEventOptions, NostrEventHandler,
-    NostrEventSubscriber, NostrEventSubscription, PublishReport, PubsubError, PubsubProvider,
-    PubsubProviderMode, QueryEvent, QueryOptions, QueryReport, Result, SOURCE_PRIORITY_RELAY,
-    VerifiedEvent,
+    EventBus, EventSource, EventVerificationCache, NostrEventHandler, NostrEventSubscriber,
+    NostrEventSubscription, PublishReport, PubsubError, PubsubProvider, PubsubProviderMode,
+    QueryEvent, QueryOptions, QueryReport, Result, SOURCE_PRIORITY_RELAY, VerifiedEvent,
+    filter_matches_event,
 };
 use nostr_sdk::{
-    Client, ClientMessage, Filter, Keys, RelayMessage, RelayPoolNotification, SubscriptionId,
-    nostr::message::MachineReadablePrefix, pool::Output,
+    Client, ClientMessage, ClientOptions, Filter, Keys, RelayMessage, RelayPoolNotification,
+    SubscriptionId, nostr::message::MachineReadablePrefix, pool::Output,
 };
 use tokio::{task::JoinHandle, time::Instant};
+
+const MAX_RELAY_QUERY_EVENTS: usize = 16_384;
 
 #[derive(Clone)]
 pub struct RelayEventBus {
@@ -39,7 +41,15 @@ impl RelayEventBus {
         relays: impl IntoIterator<Item = impl Into<String>>,
         query_timeout: Duration,
     ) -> Result<Self> {
-        Self::with_client(Client::new(Keys::generate()), relays, query_timeout).await
+        let client = Client::builder()
+            .signer(Keys::generate())
+            .opts(
+                ClientOptions::new()
+                    .automatic_authentication(false)
+                    .verify_subscriptions(true),
+            )
+            .build();
+        Self::with_client(client, relays, query_timeout).await
     }
 
     pub async fn with_client(
@@ -108,9 +118,15 @@ impl EventBus for RelayEventBus {
         } else {
             filters
         };
+        let max_events = options
+            .limit
+            .map_or(MAX_RELAY_QUERY_EVENTS, |limit| limit.min(MAX_RELAY_QUERY_EVENTS));
         let mut events = Vec::new();
         let mut seen = HashSet::new();
-        for filter in filters {
+        for mut filter in filters {
+            if let Some(limit) = options.limit {
+                filter.limit = Some(filter.limit.map_or(limit, |existing| existing.min(limit)));
+            }
             let fetched = self
                 .client
                 .fetch_events_from(
@@ -121,10 +137,15 @@ impl EventBus for RelayEventBus {
                 .await
                 .map_err(|error| PubsubError::Storage(format!("fetch relay events: {error}")))?;
             for event in fetched {
-                if !filter.match_event(&event, MatchEventOptions::new()) {
+                if events.len() >= max_events {
+                    break;
+                }
+                if !filter_matches_event(&filter, &event) {
                     continue;
                 }
-                let event = VerifiedEvent::try_from(event)?;
+                let Ok(event) = VerifiedEvent::try_from(event) else {
+                    continue;
+                };
                 if seen.insert(event.as_event().id) {
                     events.push(QueryEvent {
                         event,
@@ -243,8 +264,7 @@ impl RelayEventBus {
                                 event,
                             },
                     }) if watched_filters.contains_key(subscription_id.as_ref()) => {
-                        if watched_filters[subscription_id.as_ref()]
-                            .match_event(event.as_ref(), MatchEventOptions::new())
+                        if filter_matches_event(&watched_filters[subscription_id.as_ref()], event.as_ref())
                             && let Ok(event) = verification.verify(event.into_owned())
                             && !handler(QueryEvent {
                                 event,

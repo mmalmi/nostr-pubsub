@@ -8,15 +8,15 @@ use crate::now_ms;
 pub(super) struct InventoryProvider {
     pub(super) peer_npub: String,
     pub(super) subscription_ids: Vec<String>,
+    pub(super) event_kind: u16,
+    pub(super) payload_bytes: u32,
+    pub(super) hop_limit: u8,
     pub(super) requested: bool,
 }
 
 pub(super) struct PendingInventory {
     pub(super) selected: InventoryProvider,
     pub(super) alternatives: VecDeque<InventoryProvider>,
-    pub(super) event_kind: u16,
-    pub(super) payload_bytes: u32,
-    pub(super) hop_limit: u8,
     pub(super) requested_at_ms: u64,
     pub(super) retry_count: u8,
 }
@@ -68,13 +68,14 @@ impl PendingWants {
 
     pub(super) fn insert(&mut self, event_id: String, incoming: PendingInventory) -> bool {
         if let Some(pending) = self.entries.get_mut(&event_id) {
-            if pending.event_kind != incoming.event_kind
-                || pending.payload_bytes != incoming.payload_bytes
-            {
-                return false;
-            }
             let mut provider = incoming.selected;
             if provider.peer_npub == pending.selected.peer_npub {
+                if pending.selected.event_kind != provider.event_kind
+                    || pending.selected.payload_bytes != provider.payload_bytes
+                {
+                    return false;
+                }
+                pending.selected.hop_limit = pending.selected.hop_limit.max(provider.hop_limit);
                 merge_subscription_ids(
                     &mut pending.selected.subscription_ids,
                     provider.subscription_ids,
@@ -86,6 +87,12 @@ impl PendingWants {
                 .iter_mut()
                 .find(|existing| existing.peer_npub == provider.peer_npub)
             {
+                if existing.event_kind != provider.event_kind
+                    || existing.payload_bytes != provider.payload_bytes
+                {
+                    return false;
+                }
+                existing.hop_limit = existing.hop_limit.max(provider.hop_limit);
                 merge_subscription_ids(&mut existing.subscription_ids, provider.subscription_ids);
             } else if pending.alternatives.len() < self.max_alternatives {
                 provider.requested = false;
@@ -94,6 +101,18 @@ impl PendingWants {
                 pending.alternatives.push_back(provider);
             }
             return false;
+        }
+
+        if self.max_events >= 16 {
+            let peer_limit = (self.max_events / 4).max(8);
+            let peer_count = self
+                .entries
+                .values()
+                .filter(|pending| pending.selected.peer_npub == incoming.selected.peer_npub)
+                .count();
+            if peer_count >= peer_limit {
+                return false;
+            }
         }
 
         self.order.push_back(event_id.clone());
@@ -114,20 +133,22 @@ impl PendingWants {
         subscription_id: &str,
         event_kind: u16,
         payload_bytes: u32,
-    ) -> Option<PendingInventory> {
+    ) -> Option<u8> {
         let pending = self.entries.get(event_id)?;
         let provider = pending.requested_provider(source_npub)?;
         if !provider
             .subscription_ids
             .iter()
             .any(|candidate| candidate == subscription_id)
-            || pending.event_kind != event_kind
-            || pending.payload_bytes != payload_bytes
+            || provider.event_kind != event_kind
+            || provider.payload_bytes != payload_bytes
         {
             return None;
         }
+        let hop_limit = provider.hop_limit;
         self.order.retain(|candidate| candidate != event_id);
-        self.entries.remove(event_id)
+        self.entries.remove(event_id);
+        Some(hop_limit)
     }
 
     pub(super) fn remove_subscription(&mut self, subscription_id: &str) {
