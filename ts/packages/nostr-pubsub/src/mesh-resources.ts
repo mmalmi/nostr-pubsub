@@ -1,4 +1,5 @@
 import { retainOrder, saturatingAdd } from './mesh-state.js';
+import { MAX_CACHED_WANTS_PER_PEER, MAX_SERVED_PEERS_PER_CACHED_EVENT } from './mesh-types.js';
 import type { NostrVerifiedEvent } from './types.js';
 
 export const DEFAULT_INV_WANT_MAX_CACHE_BYTES = 16 * 1024 * 1024;
@@ -21,11 +22,14 @@ interface CachedEvent {
   event: NostrVerifiedEvent;
   expiresAtMs: number;
   payloadBytes: number;
+  remainingHopLimit: number;
+  servedPeers: Map<string, number>;
 }
 
 export interface CachedInvWantEvent {
   event: NostrVerifiedEvent;
   payloadBytes: number;
+  remainingHopLimit: number;
 }
 
 /** Exact payload accounting plus count- and byte-bounded FIFO eviction. */
@@ -56,22 +60,35 @@ export class BoundedEventCache {
     return this.events.get(eventId)?.event;
   }
 
-  orderedEvents(): CachedInvWantEvent[] {
+  serveWant(eventId: string, peerId: string): NostrVerifiedEvent | undefined {
+    const cached = this.events.get(eventId);
+    if (cached === undefined) return undefined;
+    const count = cached.servedPeers.get(peerId) ?? 0;
+    if (count >= MAX_CACHED_WANTS_PER_PEER) return undefined;
+    if (count > 0 || cached.servedPeers.size < MAX_SERVED_PEERS_PER_CACHED_EVENT) {
+      cached.servedPeers.set(peerId, count + 1);
+    }
+    return cached.event;
+  }
+
+  orderedEventsForReplay(peerId: string): CachedInvWantEvent[] {
     return this.order.flatMap((eventId) => {
       const cached = this.events.get(eventId);
-      return cached === undefined
-        ? []
-        : [{ event: cached.event, payloadBytes: cached.payloadBytes }];
+      if (cached === undefined || cached.remainingHopLimit === 0) return [];
+      cached.servedPeers.delete(peerId);
+      return [{ event: cached.event, payloadBytes: cached.payloadBytes, remainingHopLimit: cached.remainingHopLimit }];
     });
   }
 
-  store(event: NostrVerifiedEvent, payloadBytes: number, nowMs: number): void {
+  store(event: NostrVerifiedEvent, payloadBytes: number, remainingHopLimit: number, nowMs: number): void {
     const cached = this.events.get(event.id);
     if (cached !== undefined) {
       this.retainedBytes = this.retainedBytes - cached.payloadBytes + payloadBytes;
       this.events.set(event.id, {
         event,
         payloadBytes,
+        remainingHopLimit: Math.max(cached.remainingHopLimit, remainingHopLimit),
+        servedPeers: new Map(),
         expiresAtMs: saturatingAdd(nowMs, this.ttlMs),
       });
       return;
@@ -87,6 +104,8 @@ export class BoundedEventCache {
     this.events.set(event.id, {
       event,
       payloadBytes,
+      remainingHopLimit,
+      servedPeers: new Map(),
       expiresAtMs: saturatingAdd(nowMs, this.ttlMs),
     });
   }

@@ -1,4 +1,4 @@
-import { RelayRateLimitError } from './relay-rate-limit.js';
+import { MAX_RELAY_RATE_LIMIT_MS, RelayRateLimitError } from './relay-rate-limit.js';
 
 export interface RelayDelivery {
   id: string;
@@ -101,7 +101,11 @@ export async function drainRelayOutbox(
 }
 
 export function relayRetryDeadline(error: { retryAfterMs?: number }, now = Date.now()): number {
-  return Math.min(now + (error.retryAfterMs ?? 60000), 8640000000000000);
+  const raw = error.retryAfterMs;
+  const delay = typeof raw === 'number' && Number.isFinite(raw) && raw > 0
+    ? Math.min(raw, MAX_RELAY_RATE_LIMIT_MS)
+    : 60000;
+  return Math.min(now + delay, 8640000000000000);
 }
 
 export interface RelayRetryStore {

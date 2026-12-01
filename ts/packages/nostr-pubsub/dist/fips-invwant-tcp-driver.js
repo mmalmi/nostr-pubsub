@@ -22,6 +22,8 @@ export class FipsInvWantTcpDriver {
     active = new Map();
     queues;
     localPeerOrderKey;
+    readCursor = 0;
+    writeCursor = 0;
     disposed = false;
     constructor(localPeerId, stream, options, endpoint, isnSeed) {
         this.stream = stream;
@@ -181,8 +183,12 @@ export class FipsInvWantTcpDriver {
                 continue;
             }
             const authenticated = await this.tcp.peer(id);
+            if (authenticated === undefined) {
+                this.connections.delete(id);
+                continue;
+            }
             if (authenticated !== connection.peer) {
-                await transport('reject mismatched TCP/FIPS peer', this.tcp.abort(id));
+                await transport('reject mismatched TCP/FIPS peer', abortTcpConnectionIfPresent(this.tcp, id));
                 this.connections.delete(id);
                 throw storage('TCP/FIPS stream peer identity changed');
             }
@@ -208,7 +214,7 @@ export class FipsInvWantTcpDriver {
             extras.push(...streams.slice(1).map(([id]) => id));
         }
         for (const id of extras) {
-            await transport('deduplicate TCP/FIPS pubsub stream', this.tcp.abort(id));
+            await transport('deduplicate TCP/FIPS pubsub stream', abortTcpConnectionIfPresent(this.tcp, id));
             this.connections.delete(id);
         }
         const changed = new Set([...this.active.keys(), ...next.keys()]);
@@ -220,43 +226,66 @@ export class FipsInvWantTcpDriver {
             this.stream.disconnectPeer(peer);
             this.queues.delete(peer);
             if (next.has(peer)) {
-                this.applyActions(this.stream.peerConnected(peer, nowMs), report.deliveries);
+                this.applyActionsIsolated(this.stream.peerConnected(peer, nowMs), report.deliveries);
             }
         }
     }
     async readActive(nowMs, report) {
-        const connected = [...this.active.keys()];
+        const entries = [...this.active];
+        if (entries.length === 0)
+            return;
+        const connected = entries.map(([peer]) => peer);
+        const start = this.readCursor % entries.length;
+        this.readCursor = (start + 1) % entries.length;
         let budget = this.options.maxIoBytesPerDrive;
-        for (const [peer, id] of this.active) {
-            for (let turns = 0; turns < MAX_READY_INPUT_TURNS; turns += 1) {
-                if (this.stream.hasReadyInput(peer)) {
-                    this.applyActions(await this.stream.receiveBytes(peer, new Uint8Array(), connected, nowMs), report.deliveries);
-                    continue;
+        const perPeerBytes = Math.max(STREAM_IO_CHUNK_BYTES, Math.ceil(this.options.maxIoBytesPerDrive / entries.length));
+        for (let offset = 0; offset < entries.length; offset += 1) {
+            const [peer, id] = entries[(start + offset) % entries.length];
+            let peerBudget = Math.min(budget, perPeerBytes);
+            try {
+                for (let turns = 0; turns < MAX_READY_INPUT_TURNS; turns += 1) {
+                    if (this.stream.hasReadyInput(peer)) {
+                        this.applyActionsIsolated(await this.stream.receiveBytes(peer, new Uint8Array(), connected, nowMs), report.deliveries);
+                        continue;
+                    }
+                    if (peerBudget === 0)
+                        break;
+                    const maximum = Math.min(this.stream.remainingInputCapacity(peer), STREAM_IO_CHUNK_BYTES, peerBudget);
+                    if (maximum === 0)
+                        break;
+                    const bytes = await transport('read TCP/FIPS pubsub stream', this.tcp.read(id, maximum, nowMs));
+                    if (bytes.byteLength === 0)
+                        break;
+                    peerBudget -= bytes.byteLength;
+                    budget -= bytes.byteLength;
+                    report.streamBytesRead += bytes.byteLength;
+                    this.applyActionsIsolated(await this.stream.receiveBytes(peer, bytes, connected, nowMs), report.deliveries);
                 }
-                if (budget === 0)
-                    break;
-                const maximum = Math.min(this.stream.remainingInputCapacity(peer), STREAM_IO_CHUNK_BYTES, budget);
-                if (maximum === 0)
-                    break;
-                const bytes = await transport('read TCP/FIPS pubsub stream', this.tcp.read(id, maximum, nowMs));
-                if (bytes.byteLength === 0)
-                    break;
-                budget -= bytes.byteLength;
-                report.streamBytesRead += bytes.byteLength;
-                this.applyActions(await this.stream.receiveBytes(peer, bytes, connected, nowMs), report.deliveries);
+            }
+            catch {
+                await this.abortPeer(peer);
             }
         }
     }
     async flushQueues(nowMs, report) {
+        const entries = [...this.active];
+        if (entries.length === 0)
+            return;
+        const start = this.writeCursor % entries.length;
+        this.writeCursor = (start + 1) % entries.length;
         let budget = this.options.maxIoBytesPerDrive;
-        for (const [peer, id] of this.active) {
-            while (budget > 0) {
-                const chunk = this.queues.nextChunk(peer, Math.min(STREAM_IO_CHUNK_BYTES, budget));
+        const perPeerBytes = Math.max(STREAM_IO_CHUNK_BYTES, Math.ceil(this.options.maxIoBytesPerDrive / entries.length));
+        for (let offset = 0; offset < entries.length && budget > 0; offset += 1) {
+            const [peer, id] = entries[(start + offset) % entries.length];
+            let peerBudget = Math.min(budget, perPeerBytes);
+            while (peerBudget > 0) {
+                const chunk = this.queues.nextChunk(peer, Math.min(STREAM_IO_CHUNK_BYTES, peerBudget));
                 if (chunk === undefined)
                     break;
                 const accepted = await transport('write TCP/FIPS pubsub stream', this.tcp.write(id, chunk, nowMs));
                 if (accepted === 0)
                     break;
+                peerBudget -= accepted;
                 budget -= accepted;
                 report.streamBytesWritten += accepted;
                 this.queues.accept(peer, accepted);
@@ -281,6 +310,25 @@ export class FipsInvWantTcpDriver {
         }
         this.queues.enqueue(sends);
         deliveries.push(...admitted);
+    }
+    applyActionsIsolated(actions, deliveries) {
+        const byPeer = new Map();
+        for (const action of actions) {
+            if (action.type === 'send') {
+                const list = byPeer.get(action.peerId) ?? [];
+                list.push({ peerId: action.peerId, record: action.record });
+                byPeer.set(action.peerId, list);
+            }
+            else {
+                deliveries.push(action.event);
+            }
+        }
+        for (const records of byPeer.values()) {
+            try {
+                this.queues.enqueue(records);
+            }
+            catch { /* drop saturated peer sends without starving healthy peers */ }
+        }
     }
     ensurePeerCapacity(peer) {
         const peers = new Set([...this.connections.values()].map((connection) => connection.peer));

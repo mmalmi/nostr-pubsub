@@ -1,6 +1,8 @@
 import { AbstractSimplePool } from 'nostr-tools/abstract-pool';
 import { verifyEvent } from 'nostr-tools/pure';
 import { normalizeURL } from 'nostr-tools/utils';
+/** Maximum relay-supplied rate-limit delay honored (1 hour). */
+export const MAX_RELAY_RATE_LIMIT_MS = 3_600_000;
 /** The relay may ask for backoff without specifying a duration. */
 export class RelayRateLimitError extends Error {
     relay;
@@ -22,7 +24,7 @@ export function parseRelayRateLimit(relay, reason, hint) {
     const legacy = /\bretry (?:in|after) (\d+)\s*(ms|milliseconds?|s|seconds?)\b/i.exec(message);
     const delay = typeof hint === 'string' && /^[1-9]\d*$/.test(hint) ? Number(hint)
         : legacy ? Number(legacy[1]) * (/^m/i.test(legacy[2]) ? 1 : 1000) : 0;
-    return new RelayRateLimitError(relay, message, delay > 0 ? Math.min(delay, Number.MAX_SAFE_INTEGER) : undefined);
+    return new RelayRateLimitError(relay, message, delay > 0 && Number.isFinite(delay) ? Math.min(delay, MAX_RELAY_RATE_LIMIT_MS) : undefined);
 }
 const replyKey = (url, type, id) => JSON.stringify([normalizeURL(url), type, id]);
 /** A shared nostr-tools pool that retains optional wire parameters for in-flight replies. */

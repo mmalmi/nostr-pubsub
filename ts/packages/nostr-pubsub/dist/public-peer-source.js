@@ -1,5 +1,4 @@
-import { matchFilters } from 'nostr-tools/filter';
-import { cloneFilter } from './filter.js';
+import { cloneFilter, subscriptionFiltersMatch } from './filter.js';
 import { isPrivateRelayEvent } from './private-relay-publisher.js';
 import { expired, selectStoredEvents } from './runtime-store.js';
 import { validateQueryOptions, verifyNostrEvent } from './types.js';
@@ -10,7 +9,7 @@ function privateKind(kind) {
     return kind === 4 || kind === 13 || kind === 14 || isPrivateRelayEvent({ kind });
 }
 export function privatePeerEvent(event) {
-    return privateKind(event.kind) || (event.kind === 37368 && event.tags.some(tag => tag[0] === 'type' && tag[1] === 'group_roster'));
+    return privateKind(event.kind) || (event.kind === 37368 && event.tags.some(tag => (tag[0] === 'type' && tag[1] === 'group_roster') || (tag[0] === 'd' && Boolean(tag[1]?.startsWith('group_roster')))));
 }
 const notificationKinds = [1, 6, 7, 16, 20, 1111, 9735, 30023];
 export function validPublicFeedFilter(filter) {
@@ -73,7 +72,7 @@ async function openFilters(source, filters, receive) {
             const event = verifyNostrEvent(record.event);
             if (privatePeerEvent(event))
                 return;
-            if (matchFilters([filter], event) && !expired(event))
+            if (subscriptionFiltersMatch([filter], event) && !expired(event))
                 receive({ ...record, event });
         };
         return carrier[publicFeedSubscribe]?.(filter, handler) ?? source.subscribe([filter], handler);
@@ -160,7 +159,7 @@ export async function openPublicPeerFeedSource(source, feed) {
                     if (records.size > 256)
                         records.delete(records.keys().next().value);
                     for (const listener of listeners)
-                        if (matchFilters(listener.filters, record.event))
+                        if (subscriptionFiltersMatch(listener.filters, record.event))
                             listener.receive(record);
                 }).then(handle => {
                     if (scopes.get(key) === entry)

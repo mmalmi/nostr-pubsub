@@ -124,9 +124,9 @@ function isPublicHost(host: string): boolean {
       && !(first === 0x2001 && (second < 0x200 || second === 0xdb8))
       && !(first === 0x3fff && second < 0x1000);
   }
-  const name = host.replace(/\.+$/, '');
-  if (/^\d+\.\d+\.\d+\.\d+$/.test(name)) {
-    const [a, b, c] = name.split('.').map(Number) as [number, number, number];
+  if (host.endsWith('.') || host.includes('..')) return false;
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) {
+    const [a, b, c] = host.split('.').map(Number) as [number, number, number];
     return !(a === 0 || a === 10 || a === 127 || a >= 224
       || a === 100 && b >= 64 && b <= 127
       || a === 169 && b === 254
@@ -137,6 +137,10 @@ function isPublicHost(host: string): boolean {
       || a === 198 && (b === 18 || b === 19 || b === 51 && c === 100)
       || a === 203 && b === 0 && c === 113);
   }
-  return /^(?:[a-z0-9-]+\.)+[a-z0-9-]+$/.test(name)
-    && !/(?:^|\.)(?:localhost|local|localdomain|lan|internal|home|corp|intranet|arpa)$/.test(name);
+  const labels = host.split('.');
+  if (labels.length < 2 || host.length > 253) return false;
+  if (!labels.every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) return false;
+  const tld = labels[labels.length - 1]!;
+  if (!/^(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})$/.test(tld)) return false;
+  return !/(?:^|\.)(?:localhost|local|localdomain|localnet|lan|internal|home|corp|intranet|arpa|private|alt|onion|test|invalid|example)$/.test(host);
 }

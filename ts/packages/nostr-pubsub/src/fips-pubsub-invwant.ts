@@ -3,6 +3,9 @@ import type { FipsPubsubWireMessage } from './wire.js';
 interface InventoryProvider {
   peerId: string;
   subscriptionIds: Set<string>;
+  eventKind: number;
+  payloadBytes: number;
+  hopLimit: number;
 }
 
 interface PendingWant {
@@ -10,9 +13,6 @@ interface PendingWant {
   alternatives: InventoryProvider[];
   previous: InventoryProvider[];
   expiresAtMs: number;
-  eventKind: number;
-  payloadBytes: number;
-  hopLimit: number;
   requestedAtMs: number;
   needsRequest: boolean;
 }
@@ -41,38 +41,45 @@ export class FipsPubsubInvWantState {
     validSubscriptionIds: string[],
     nowMs: number,
   ): WantRequest | undefined {
+    if (message.payloadBytes <= 0) return undefined;
     const existing = this.pending.get(message.eventId);
     if (existing !== undefined) {
-      if (
-        existing.eventKind !== message.eventKind ||
-        existing.payloadBytes !== message.payloadBytes
-      ) return undefined;
       const provider = [existing.selected, ...existing.alternatives, ...existing.previous]
         .find((candidate) => candidate.peerId === peerId);
       if (provider !== undefined) {
+        if (
+          provider.eventKind !== message.eventKind ||
+          provider.payloadBytes !== message.payloadBytes
+        ) return undefined;
         for (const id of validSubscriptionIds) provider.subscriptionIds.add(id);
       } else if (existing.alternatives.length + existing.previous.length < this.maxAlternatives) {
         existing.alternatives.push({
           peerId,
           subscriptionIds: new Set(validSubscriptionIds),
+          eventKind: message.eventKind,
+          payloadBytes: message.payloadBytes,
+          hopLimit: message.hopLimit,
         });
       }
       return undefined;
     }
 
     this.pending.set(message.eventId, {
-      selected: { peerId, subscriptionIds: new Set(validSubscriptionIds) },
+      selected: {
+        peerId,
+        subscriptionIds: new Set(validSubscriptionIds),
+        eventKind: message.eventKind,
+        payloadBytes: message.payloadBytes,
+        hopLimit: message.hopLimit,
+      },
       alternatives: [],
       previous: [],
       expiresAtMs: nowMs + WANT_LIFETIME_MS,
-      eventKind: message.eventKind,
-      payloadBytes: message.payloadBytes,
-      hopLimit: message.hopLimit,
       requestedAtMs: nowMs,
       needsRequest: false,
     });
     this.order.push(message.eventId);
-    this.trim();
+    this.trim(peerId);
     return { peerId, eventId: message.eventId };
   }
 
@@ -85,17 +92,16 @@ export class FipsPubsubInvWantState {
     offeredIds?: string[],
   ): number | undefined {
     const pending = this.pending.get(eventId);
-    if (
-      pending === undefined ||
-      ![pending.selected, ...pending.previous].some(provider =>
-        provider.peerId === peerId && provider.subscriptionIds.has(subscriptionId)) ||
-      pending.eventKind !== eventKind ||
-      pending.payloadBytes !== payloadBytes
-    ) return undefined;
-    const provider = [pending.selected, ...pending.previous].find(p => p.peerId === peerId && p.subscriptionIds.has(subscriptionId))!;
+    if (pending === undefined) return undefined;
+    const provider = [pending.selected, ...pending.previous].find((candidate) =>
+      candidate.peerId === peerId &&
+      candidate.subscriptionIds.has(subscriptionId) &&
+      candidate.eventKind === eventKind &&
+      candidate.payloadBytes === payloadBytes);
+    if (provider === undefined) return undefined;
     if (offeredIds) offeredIds.push(...provider.subscriptionIds);
     this.delete(eventId);
-    return Math.max(0, pending.hopLimit - 1);
+    return Math.max(0, provider.hopLimit - 1);
   }
 
   retryDue(nowMs: number, retryAfterMs: number): WantRequest[] {
@@ -153,9 +159,23 @@ export class FipsPubsubInvWantState {
     this.order.length = 0;
   }
 
-  private trim(): void {
+  private trim(incomingPeerId: string): void {
     while (this.pending.size > this.maxEvents) {
-      const oldest = this.order.shift();
+      const counts = new Map<string, number>();
+      for (const entry of this.pending.values()) {
+        const owner = entry.selected.peerId;
+        counts.set(owner, (counts.get(owner) ?? 0) + 1);
+      }
+      const fairShare = Math.max(1, Math.floor(this.maxEvents / Math.max(2, counts.size)));
+      let victimPeer = incomingPeerId;
+      if ((counts.get(incomingPeerId) ?? 0) <= fairShare) {
+        let maxCount = 0;
+        for (const [peer, count] of counts) {
+          if (count > maxCount) { maxCount = count; victimPeer = peer; }
+        }
+      }
+      const index = this.order.findIndex((id) => this.pending.get(id)?.selected.peerId === victimPeer);
+      const oldest = index >= 0 ? this.order.splice(index, 1)[0] : this.order.shift();
       if (oldest !== undefined) this.pending.delete(oldest);
     }
   }

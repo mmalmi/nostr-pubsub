@@ -1,6 +1,5 @@
-import { matchFilters } from 'nostr-tools/filter';
 import type { NostrEventSubscription, QueryEvent } from './event-bus.js';
-import { cloneFilter } from './filter.js';
+import { cloneFilter, subscriptionFiltersMatch } from './filter.js';
 import { isPrivateRelayEvent } from './private-relay-publisher.js';
 import { expired, selectStoredEvents } from './runtime-store.js';
 import type { EventSource } from './source.js';
@@ -23,7 +22,8 @@ function privateKind(kind: number): boolean {
 }
 
 export function privatePeerEvent(event: NostrEvent): boolean {
-  return privateKind(event.kind) || (event.kind === 37368 && event.tags.some(tag => tag[0] === 'type' && tag[1] === 'group_roster'));
+  return privateKind(event.kind) || (event.kind === 37368 && event.tags.some(tag =>
+    (tag[0] === 'type' && tag[1] === 'group_roster') || (tag[0] === 'd' && Boolean(tag[1]?.startsWith('group_roster')))));
 }
 
 const notificationKinds = [1, 6, 7, 16, 20, 1111, 9735, 30023];
@@ -84,7 +84,7 @@ async function openFilters(source: RuntimeSource, filters: NostrFilter[], receiv
       if (closed) return;
       const event = verifyNostrEvent(record.event);
       if (privatePeerEvent(event)) return;
-      if (matchFilters([filter], event) && !expired(event)) receive({ ...record, event });
+      if (subscriptionFiltersMatch([filter], event) && !expired(event)) receive({ ...record, event });
     };
     return carrier[publicFeedSubscribe]?.(filter, handler) ?? source.subscribe!([filter], handler);
   }));
@@ -162,7 +162,7 @@ export async function openPublicPeerFeedSource(source: RuntimeSource, feed: Feed
           if (held) { held.scopes.add(entry); return; }
           records.set(record.event.id, { record, scopes: new Set([entry]) });
           if (records.size > 256) records.delete(records.keys().next().value!);
-          for (const listener of listeners) if (matchFilters(listener.filters, record.event)) listener.receive(record);
+          for (const listener of listeners) if (subscriptionFiltersMatch(listener.filters, record.event)) listener.receive(record);
         }).then(handle => {
           if (scopes.get(key) === entry) entry.handle = handle;
           else handle.close();

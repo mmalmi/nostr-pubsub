@@ -13,7 +13,7 @@ import {
   type RoutedLiveEvent,
   type RoutedLiveSubscription,
 } from './live-routing.js';
-import type { PubsubPolicy, SourceCandidate } from './policy.js';
+import { reportParts, type PubsubPolicy, type SourceCandidate } from './policy.js';
 import {
   queryRoutesWithPolicy,
   type RouteQuerySource,
@@ -22,7 +22,7 @@ import {
   type SourceRoute,
 } from './routing.js';
 import type { EventSource } from './source.js';
-import type { NostrEvent, NostrFilter, QueryOptions } from './types.js';
+import { verifyNostrEvent, type NostrEvent, type NostrFilter, type QueryOptions } from './types.js';
 
 export interface RouterPublishSource {
   route: SourceRoute;
@@ -75,6 +75,9 @@ export class NostrPubsubRouter implements EventBus, NostrEventSubscriber {
   }
 
   async publish(event: NostrEvent, source: EventSource): Promise<PublishReport> {
+    const verified = verifyNostrEvent(event);
+    const eventReport = reportParts(await this.policy.checkEvent({ event: verified, source }));
+    if (!eventReport.accepted) return eventReport;
     const selected: RouterPublishSource[] = [];
     for (const target of this.publishSources) {
       const candidate: SourceCandidate = {
@@ -85,13 +88,14 @@ export class NostrPubsubRouter implements EventBus, NostrEventSubscriber {
       };
       const decision = await this.policy.checkSource({
         candidate,
+        authorPubkey: verified.pubkey,
         capabilities: target.route.capabilities,
       });
       if (decision.type !== 'drop') selected.push(target);
     }
     const reports = await Promise.all(selected.map(async (target) => {
       try {
-        return { routeId: target.route.id, report: await target.publisher.publish(event, source) };
+        return { routeId: target.route.id, report: await target.publisher.publish(verified, source) };
       } catch (error) {
         return { routeId: target.route.id, error };
       }

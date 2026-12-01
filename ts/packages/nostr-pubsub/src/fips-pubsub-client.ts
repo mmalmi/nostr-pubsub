@@ -229,6 +229,7 @@ export class FipsNostrPubsubClient {
   }
   peerSubscriptionCount(peerId: string): number { return this.peerSubscriptions.peerSubscriptionCount(peerId.toLowerCase()); }
   activeSubscriptionCount(): number { return this.subscriptions.size; }
+  validateSubscriptionFilters(filters: NostrFilter[]): void { this.privacy.filters(filters); }
   async idle(): Promise<void> {
     for (let turn = 0; turn < 4; turn += 1) {
       while (this.pending.size > 0) await Promise.allSettled([...this.pending]);
@@ -261,37 +262,30 @@ export class FipsNostrPubsubClient {
     if (this.privacy.ignoresRequests && ['req', 'want'].includes(message.type)) return;
     if (message.type === 'req') {
       if (!this.feeds.accepts(peerId, message.subscriptionId, message.filters)) return;
-      const evicted = this.peerSubscriptions.upsertFilters(peerId, message.subscriptionId, message.filters);
-      if (evicted) this.feeds.retireRemote(peerId, evicted.subscriptionId);
+      try {
+        const evicted = this.peerSubscriptions.upsertFilters(peerId, message.subscriptionId, message.filters);
+        if (evicted) this.feeds.retireRemote(peerId, evicted.subscriptionId);
+      } catch (error) { this.report(error, { operation: 'receive', peerId }); return; }
       if (publicFeedId.test(message.subscriptionId)) {
-        this.background(this.feeds.offer(peerId, message.subscriptionId, message.filters), { operation: 'send', peerId });
-        return;
+        this.background(this.feeds.offer(peerId, message.subscriptionId, message.filters), { operation: 'send', peerId }); return;
       }
       this.background(this.retained.replay(peerId, message.subscriptionId, message.filters),
-        { operation: 'send', peerId, subscriptionId: message.subscriptionId });
-      return;
+        { operation: 'send', peerId, subscriptionId: message.subscriptionId }); return;
     }
-    if (message.type === 'close') {
-      this.feeds.retireRemote(peerId, message.subscriptionId);
-      this.peerSubscriptions.remove(peerId, message.subscriptionId);
-      return;
-    }
+    if (message.type === 'close') { this.feeds.retireRemote(peerId, message.subscriptionId); this.peerSubscriptions.remove(peerId, message.subscriptionId); return; }
     if (message.type === 'inv') {
+      if (this.privacy.role === 'publisher') return;
       const feeds = message.subscriptionIds.filter(id => publicFeedId.test(id) && this.feeds.lookup(peerId, id));
       acceptInventory(this.protocolContext(feeds.length ? this.feeds.wants : this.invWant), peerId,
-        feeds.length ? { ...message, subscriptionIds: feeds } : message);
-      return;
+        feeds.length ? { ...message, subscriptionIds: feeds } : message); return;
     }
-    if (message.type === 'want') {
-      answerWant(this.protocolContext(), peerId, message.eventId);
-      return;
-    }
-    if (this.acceptAnonymous && message.subscriptionId === undefined) {
+    if (message.type === 'want') { answerWant(this.protocolContext(), peerId, message.eventId); return; }
+    if (message.subscriptionId === undefined) {
+      if (!this.acceptAnonymous) { this.report(clientError('unsolicited event requires a subscription id'), { operation: 'receive', peerId }); return; }
       if (this.events.remember(message.event, peerId, this.limits.maxHops)) this.forwardEvent(message.event, peerId, this.limits.maxHops);
-      this.background(this.send(peerId, { type: 'ok', eventId: message.event.id, accepted: true, message: '' }), { operation: 'send', peerId });
-      return;
+      this.background(this.send(peerId, { type: 'ok', eventId: message.event.id, accepted: true, message: '' }), { operation: 'send', peerId }); return;
     }
-    acceptEvent(this.protocolContext(message.subscriptionId && publicFeedId.test(message.subscriptionId) ? this.feeds.wants : this.invWant), peerId, message);
+    acceptEvent(this.protocolContext(publicFeedId.test(message.subscriptionId) ? this.feeds.wants : this.invWant), peerId, message);
   }
   private forwardEvent(event: NostrVerifiedEvent, sourcePeer: string, hopLimit: number): void {
     if (hopLimit === 0) return;

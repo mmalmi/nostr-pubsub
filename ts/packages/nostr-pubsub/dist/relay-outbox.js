@@ -1,4 +1,4 @@
-import { RelayRateLimitError } from './relay-rate-limit.js';
+import { MAX_RELAY_RATE_LIMIT_MS, RelayRateLimitError } from './relay-rate-limit.js';
 /** Use the same local transaction as the event. A completed enqueue never waits for a socket. */
 export async function enqueueRelayPublication(event, relays, put, options = {}) {
     for (const relay of new Set(relays)) {
@@ -75,7 +75,11 @@ export async function drainRelayOutbox(relay, rows, options) {
     return progress;
 }
 export function relayRetryDeadline(error, now = Date.now()) {
-    return Math.min(now + (error.retryAfterMs ?? 60000), 8640000000000000);
+    const raw = error.retryAfterMs;
+    const delay = typeof raw === 'number' && Number.isFinite(raw) && raw > 0
+        ? Math.min(raw, MAX_RELAY_RATE_LIMIT_MS)
+        : 60000;
+    return Math.min(now + delay, 8640000000000000);
 }
 /** Run independent destination passes and persist backoff. The host supplies the wake-up mechanism. */
 export async function retryRelayOutbox(relays, store, run, onDeferred, onError) {

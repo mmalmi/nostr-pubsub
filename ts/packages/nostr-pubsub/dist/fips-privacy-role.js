@@ -1,5 +1,6 @@
 import { discoveryScope, isRelayDiscoveryFilter } from './discovery-scope.js';
 import { isPrivateRelayEvent, privateEnvelopeAllowed } from './private-relay-publisher.js';
+import { privatePeerEvent } from './public-peer-source.js';
 /** Guards every final serialized send, including retained cache and WANT replay. */
 export class FipsPrivacyRolePolicy {
     role;
@@ -33,7 +34,7 @@ export class FipsPrivacyRolePolicy {
         }
     }
     canExport(event) {
-        return this.role === 'full' || this.role === 'receiver' && !isPrivateRelayEvent(event) && this.publicAuthors().includes(event.pubkey);
+        return this.role === 'full' || this.role === 'receiver' && !privatePeerEvent(event) && this.publicAuthors().includes(event.pubkey);
     }
     publication(event) {
         if (!this.canExport(event))

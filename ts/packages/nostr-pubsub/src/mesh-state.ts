@@ -65,5 +65,5 @@ export function send(peerId: string, message: InvWantWireMessage): InvWantAction
 }
 
 export function routeHasProvider(route: UpstreamRoute, peerId: string): boolean {
-  return route.peerId === peerId || route.alternatePeerIds.has(peerId);
+  return route.providers.has(peerId);
 }

@@ -35,6 +35,7 @@ export declare class FipsNostrPubsubClient {
     refreshPeers(): void;
     peerSubscriptionCount(peerId: string): number;
     activeSubscriptionCount(): number;
+    validateSubscriptionFilters(filters: NostrFilter[]): void;
     idle(): Promise<void>;
     private handleFrame;
     private forwardEvent;

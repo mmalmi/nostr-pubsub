@@ -1,5 +1,7 @@
 import { subscribeRoutesWithPolicy, } from './live-routing.js';
+import { reportParts } from './policy.js';
 import { queryRoutesWithPolicy, } from './routing.js';
+import { verifyNostrEvent } from './types.js';
 /** Owned transport-neutral router for indexes, FIPS peers, and Nostr relays. */
 export class NostrPubsubRouter {
     policy;
@@ -23,6 +25,10 @@ export class NostrPubsubRouter {
         };
     }
     async publish(event, source) {
+        const verified = verifyNostrEvent(event);
+        const eventReport = reportParts(await this.policy.checkEvent({ event: verified, source }));
+        if (!eventReport.accepted)
+            return eventReport;
         const selected = [];
         for (const target of this.publishSources) {
             const candidate = {
@@ -33,6 +39,7 @@ export class NostrPubsubRouter {
             };
             const decision = await this.policy.checkSource({
                 candidate,
+                authorPubkey: verified.pubkey,
                 capabilities: target.route.capabilities,
             });
             if (decision.type !== 'drop')
@@ -40,7 +47,7 @@ export class NostrPubsubRouter {
         }
         const reports = await Promise.all(selected.map(async (target) => {
             try {
-                return { routeId: target.route.id, report: await target.publisher.publish(event, source) };
+                return { routeId: target.route.id, report: await target.publisher.publish(verified, source) };
             }
             catch (error) {
                 return { routeId: target.route.id, error };

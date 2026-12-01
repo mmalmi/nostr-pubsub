@@ -57,6 +57,6 @@ export function send(peerId, message) {
     return { type: 'send', peerId, message };
 }
 export function routeHasProvider(route, peerId) {
-    return route.peerId === peerId || route.alternatePeerIds.has(peerId);
+    return route.providers.has(peerId);
 }
 //# sourceMappingURL=mesh-state.js.map

@@ -1,4 +1,4 @@
-import { pendingPublications, publicationOptions, updatePublicationScope, updatePending } from './runtime-outbox.js';
+import { pendingPublications, publicationOptions, registerPublicationLanePolicy, updatePublicationScope, updatePending } from './runtime-outbox.js';
 import { finalizeEvent, generateSecretKey } from 'nostr-tools/pure';
 import { NostrRuntime } from './runtime.js';
 import { MemoryEventStore } from './runtime-store.js';
@@ -22,14 +22,20 @@ export function privateEnvelopeAllowed(event: NostrEvent): boolean {
     || !event.tags.every(tag => Array.isArray(tag) && tag.every(part => typeof part === 'string'))) return false;
   const recipients = event.tags.filter(tag => tag[0] === 'p');
   const headers = event.tags.filter(tag => tag[0] === 'header');
+  const versions = event.tags.filter(tag => tag[0] === 'v');
+  const wks = event.tags.filter(tag => tag[0] === 'wk');
+  const expirations = event.tags.filter(tag => tag[0] === 'expiration');
   const proofs = event.tags.filter(tag => tag[0] === 'owner-proof');
   const addressed = recipients.length === 1 && recipients[0]?.length === 2 && /^[0-9a-f]{64}$/.test(recipients[0]?.[1] ?? '');
   const unaddressedMessage = event.kind === 1060 && recipients.length === 0
     && headers.length === 1 && headers[0]?.length === 2 && !!headers[0]?.[1];
   return (addressed || unaddressedMessage)
+    && headers.length <= 1 && headers.every(tag => tag.length === 2 && !!tag[1])
+    && versions.length <= 1 && versions.every(tag => tag.length === 2 && !!tag[1])
+    && wks.length <= 1 && wks.every(tag => tag.length === 2 && !!tag[1])
+    && expirations.length <= 1 && expirations.every(tag => tag.length === 2 && /^\d{1,20}$/.test(tag[1] ?? ''))
     && proofs.length <= 1
-    && (event.kind !== 1060 || event.tags.filter(tag => tag[0] === 'v').length === 1
-      && event.tags.some(tag => tag[0] === 'v' && tag[1] === '2'))
+    && (event.kind !== 1060 || (versions.length === 1 && versions[0]?.[1] === '2'))
     && event.tags.every(tag => ['p', 'header', 'v', 'wk', 'expiration'].includes(tag[0] ?? '')
       || event.kind === 1059 && tag[0] === 'owner-proof' && encryptedOwnerProof(tag));
 }
@@ -46,7 +52,10 @@ function encryptedOwnerProof(tag: string[]): boolean {
 
 function privateRoster(event: NostrEvent): boolean {
   return event.kind === 37368 && Array.isArray(event.tags)
-    && event.tags.some(tag => Array.isArray(tag) && tag[0] === 'type' && tag[1] === 'group_roster');
+    && event.tags.some(tag => Array.isArray(tag) && (
+      (tag[0] === 'type' && tag[1] === 'group_roster')
+      || (tag[0] === 'd' && typeof tag[1] === 'string' && tag[1].startsWith('group_roster'))
+    ));
 }
 
 /**
@@ -57,7 +66,7 @@ function privateRoster(event: NostrEvent): boolean {
 export function publicationLaneStore(store: RuntimeEventStore, lane: 'public' | 'private'): RuntimeEventStore {
   const allowed = (event: NostrEvent): boolean => lane === 'private'
     ? privateEnvelopeAllowed(event) : !isPrivateRelayEvent(event) && !privateRoster(event);
-  return {
+  const wrapped: RuntimeEventStore = {
     query: (filters, options) => store.query(filters, options),
     put: event => store.put(event),
     delete: ids => store.delete(ids),
@@ -75,6 +84,8 @@ export function publicationLaneStore(store: RuntimeEventStore, lane: 'public' | 
     }),
     ...(store.close ? { close: () => store.close!() } : {}),
   };
+  registerPublicationLanePolicy(wrapped, allowed);
+  return wrapped;
 }
 
 export type PrivatePublicationSource = Pick<RuntimeSource, 'id' | 'publishAcceptance'>
@@ -117,20 +128,20 @@ export function createPrivateRelayPublisher(options: PrivateRelayPublisherOption
     const operationKey = JSON.stringify([event.id, publishOptions]);
     const existing = active.get(operationKey);
     if (existing) return existing.result;
-    const authenticationKey = generateSecretKey();
     // An operation may write its durable intent, but can never discover/retry any
-    // pending row itself. Every retry must acquire a new socket and AUTH key.
+    // pending row itself. Every relay AUTH acquires a fresh ephemeral key.
     const operationStore: RuntimeEventStore = {
       query: (filters, queryOptions) => store.query(filters, queryOptions),
       put: value => store.put(value), delete: ids => store.delete(ids), listPending: async () => [],
       putPending: entry => store.putPending(entry), deletePending: id => store.deletePending(id),
     };
+    registerPublicationLanePolicy(operationStore, privateEnvelopeAllowed);
     const runtime = new NostrRuntime({
       relays, store: operationStore, sources: [...sources.values()],
       websocketImplementation: options.websocketImplementation,
       publishTimeoutMs: options.publishTimeoutMs, historyTimeoutMs: options.historyTimeoutMs,
       onError: options.onError,
-      signAuthEvent: async (_relay, template) => finalizeEvent(template, authenticationKey),
+      signAuthEvent: async (_relay, template) => finalizeEvent(template, generateSecretKey()),
     });
     const result = (async () => {
       const queue = !publishOptions.requireAck && publishOptions.queue !== false;

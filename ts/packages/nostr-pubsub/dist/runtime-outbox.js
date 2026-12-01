@@ -1,4 +1,12 @@
 const writers = new WeakMap();
+const lanePolicies = new WeakMap();
+/** Bind a store wrapper to its publication lane predicate so direct publish cannot bypass it. */
+export function registerPublicationLanePolicy(store, allowed) {
+    lanePolicies.set(store, allowed);
+}
+export function publicationLaneAllows(store, event) {
+    return lanePolicies.get(store)?.(event) ?? true;
+}
 /** Older stores key complete records by event ID. Serialize their read/modify/write across runtime owners. */
 export function updatePending(store, id, update) {
     if (store.updatePending)

@@ -5,6 +5,7 @@ import { BoundedEventCache } from './mesh-resources.js';
 import { clamp, requireEventId, requireKind, requireNow, requireUnsignedByte, retainMap, retainOrder, routeHasProvider, saturatingAdd, send, validation, } from './mesh-state.js';
 import { INVALID_MESSAGE_PENALTY, MAX_UPSTREAM_PROVIDERS_PER_EVENT, UNSERVED_INVENTORY_PENALTY, VALID_FRAME_REWARD, defaultInvWantMeshOptions, normalizeInvWantMeshOptions, } from './mesh-types.js';
 import { copyVerifiedNostrEvent, verifyNostrEvent } from './types.js';
+import { compareUtf8 } from './utf8-order.js';
 export { defaultInvWantMeshOptions };
 /** Transport-neutral bounded inv/want state machine matching Rust's `InvWantMesh`. */
 export class InvWantMesh {
@@ -57,6 +58,7 @@ export class InvWantMesh {
         const route = this.upstreamRoutes.get(eventId);
         if (route !== undefined && routeHasProvider(route, peerId)) {
             route.fulfilled = true;
+            route.deliveredPeerIds.add(peerId);
             route.transportDisruptedPeerIds.clear();
             this.removePendingEvent(eventId);
         }
@@ -82,25 +84,25 @@ export class InvWantMesh {
         requireNow(nowMs);
         this.prune(nowMs);
         const { verified, payloadBytes } = this.acceptEvent(event, true);
-        this.storeEvent(verified, payloadBytes, nowMs);
+        this.cachedEvents.store(verified, payloadBytes, this.options.maxHops, nowMs);
     }
     /** Replay bounded cached inventories after a peer connects or reconnects. */
     replayCachedToPeer(peerId, nowMs) {
         requireNow(nowMs);
         this.prune(nowMs);
-        return this.cachedEvents.orderedEvents().map(({ event, payloadBytes }) => send(peerId, {
+        return this.cachedEvents.orderedEventsForReplay(peerId).map(({ event, payloadBytes, remainingHopLimit }) => send(peerId, {
             type: 'inventory',
             eventId: event.id,
             eventKind: event.kind,
             payloadBytes,
-            hopLimit: this.options.maxHops,
+            hopLimit: remainingHopLimit,
         }));
     }
     publishEvent(event, peers, nowMs, alreadyVerified) {
         requireNow(nowMs);
         this.prune(nowMs);
         const { verified, payloadBytes } = this.acceptEvent(event, alreadyVerified);
-        this.storeEvent(verified, payloadBytes, nowMs);
+        this.cachedEvents.store(verified, payloadBytes, this.options.maxHops, nowMs);
         if (!this.rememberInventory(verified.id, nowMs))
             return [];
         return this.sendToSelectedPeers(peers, undefined, {
@@ -122,7 +124,7 @@ export class InvWantMesh {
         requireNow(nowMs);
         this.prune(nowMs);
         const { verified, payloadBytes } = this.acceptEvent(event, alreadyVerified);
-        this.storeEvent(verified, payloadBytes, nowMs);
+        this.cachedEvents.store(verified, payloadBytes, this.options.maxHops, nowMs);
         return [send(peerId, {
                 type: 'inventory',
                 eventId: verified.id,
@@ -164,6 +166,8 @@ export class InvWantMesh {
     receiveInventory(sourcePeer, message, nowMs) {
         requireEventId(message.eventId);
         this.validateKind(message.eventKind);
+        if (message.payloadBytes === 0)
+            throw validation('inv/want payload size must be greater than zero');
         this.validateEventLength(message.payloadBytes);
         requireUnsignedByte(message.hopLimit, 'hop limit');
         if (message.hopLimit === 0)
@@ -171,21 +175,23 @@ export class InvWantMesh {
         if (message.hopLimit > this.options.maxHops) {
             throw validation(`inv/want hop limit ${message.hopLimit} exceeds local maximum ${this.options.maxHops}`);
         }
-        if (this.cachedEvents.has(message.eventId))
+        if (this.cachedEvents.has(message.eventId) || this.deliveredEvents.has(message.eventId))
             return [];
-        if (!this.rememberInventory(message.eventId, nowMs)) {
+        if ((this.seenInventories.get(message.eventId) ?? 0) > nowMs) {
             const route = this.upstreamRoutes.get(message.eventId);
-            if (route === undefined || route.fulfilled) {
+            if (route === undefined || route.fulfilled)
                 return [];
+            const claim = route.providers.get(sourcePeer);
+            if (claim !== undefined) {
+                if (claim.eventKind !== message.eventKind || claim.payloadBytes !== message.payloadBytes) {
+                    throw validation('retried inv/want inventory changed kind or size');
+                }
+                claim.hopLimit = Math.max(claim.hopLimit, message.hopLimit);
             }
-            if (route.eventKind !== message.eventKind || route.payloadBytes !== message.payloadBytes) {
-                throw validation('retried inv/want inventory changed kind or size');
-            }
-            route.hopLimit = Math.max(route.hopLimit, message.hopLimit);
-            if (!routeHasProvider(route, sourcePeer)) {
-                if (route.alternatePeerIds.size + 1 >= MAX_UPSTREAM_PROVIDERS_PER_EVENT)
+            else {
+                if (route.providers.size >= MAX_UPSTREAM_PROVIDERS_PER_EVENT || this.peerUnfulfilledLimitReached(sourcePeer))
                     return [];
-                route.alternatePeerIds.add(sourcePeer);
+                route.providers.set(sourcePeer, { eventKind: message.eventKind, payloadBytes: message.payloadBytes, hopLimit: message.hopLimit });
                 const extendedExpiry = saturatingAdd(nowMs, this.options.routeTtlMs);
                 route.expiresAtMs = extendedExpiry;
                 this.seenInventories.set(message.eventId, extendedExpiry);
@@ -194,15 +200,16 @@ export class InvWantMesh {
             route.transportDisruptedPeerIds.delete(sourcePeer);
             return [send(sourcePeer, { type: 'want', eventId: message.eventId })];
         }
+        if (this.peerUnfulfilledLimitReached(sourcePeer))
+            return [];
+        this.rememberInventory(message.eventId, nowMs);
         const expiresAtMs = saturatingAdd(nowMs, this.options.routeTtlMs);
         if (!this.upstreamRoutes.has(message.eventId)) {
             this.upstreamRoutes.set(message.eventId, {
                 peerId: sourcePeer,
-                alternatePeerIds: new Set(),
+                providers: new Map([[sourcePeer, { eventKind: message.eventKind, payloadBytes: message.payloadBytes, hopLimit: message.hopLimit }]]),
+                deliveredPeerIds: new Set(),
                 transportDisruptedPeerIds: new Set(),
-                eventKind: message.eventKind,
-                payloadBytes: message.payloadBytes,
-                hopLimit: message.hopLimit,
                 expiresAtMs,
                 fulfilled: false,
             });
@@ -212,21 +219,19 @@ export class InvWantMesh {
     }
     receiveWant(sourcePeer, eventId, nowMs) {
         requireEventId(eventId);
-        const cached = this.cachedEvents.get(eventId);
-        if (cached !== undefined)
-            return [send(sourcePeer, { type: 'frame', eventId, event: cached })];
+        if (this.cachedEvents.has(eventId)) {
+            const cached = this.cachedEvents.serveWant(eventId, sourcePeer);
+            return cached !== undefined ? [send(sourcePeer, { type: 'frame', eventId, event: cached })] : [];
+        }
         const route = this.upstreamRoutes.get(eventId);
-        if (route === undefined)
-            return [];
-        if (route.fulfilled)
+        if (route === undefined || route.fulfilled)
             return [];
         let pending = this.pendingDownstream.get(eventId);
         if (pending === undefined) {
             pending = { peers: new Set(), expiresAtMs: saturatingAdd(nowMs, this.options.routeTtlMs) };
             this.pendingDownstream.set(eventId, pending);
         }
-        if (pending.peers.size < this.options.maxPendingPeersPerEvent &&
-            !pending.peers.has(sourcePeer)) {
+        if (pending.peers.size < this.options.maxPendingPeersPerEvent && !pending.peers.has(sourcePeer)) {
             pending.peers.add(sourcePeer);
             this.pendingPeerCount += 1;
         }
@@ -241,40 +246,48 @@ export class InvWantMesh {
         const route = this.upstreamRoutes.get(eventId);
         if (route === undefined)
             throw validation('unsolicited inv/want frame');
-        if (!this.wantForwarded.has(eventId) || !routeHasProvider(route, sourcePeer)) {
+        const claim = this.wantForwarded.has(eventId) ? route.providers.get(sourcePeer) : undefined;
+        if (claim === undefined)
             throw validation('inv/want frame was not requested from source');
-        }
+        if (route.fulfilled && route.deliveredPeerIds.has(sourcePeer))
+            return [];
         const { verified, payloadBytes } = this.acceptEvent(event, alreadyVerified);
         if (verified.id !== eventId)
             throw validation('inv/want frame id does not match signed event id');
-        if (route.eventKind !== verified.kind || route.payloadBytes !== payloadBytes) {
+        if (claim.eventKind !== verified.kind || claim.payloadBytes !== payloadBytes) {
             throw validation('inv/want frame does not match announced kind or payload size');
         }
-        if (route.fulfilled)
+        if (route.fulfilled) {
+            route.deliveredPeerIds.add(sourcePeer);
             return [];
-        this.peerBehaviors.record(sourcePeer, VALID_FRAME_REWARD, 'validFrames');
-        this.storeEvent(verified, payloadBytes, nowMs);
+        }
         route.fulfilled = true;
+        route.deliveredPeerIds.add(sourcePeer);
         route.transportDisruptedPeerIds.clear();
+        for (const [peer, peerClaim] of route.providers) {
+            if (peer !== sourcePeer && (peerClaim.eventKind !== verified.kind || peerClaim.payloadBytes !== payloadBytes)) {
+                this.recordInvalidMessage(peer);
+            }
+        }
         const actions = [];
-        if (this.rememberDelivered(eventId, nowMs)) {
+        const firstDelivery = this.rememberDelivered(eventId, nowMs);
+        if (firstDelivery) {
+            this.peerBehaviors.record(sourcePeer, VALID_FRAME_REWARD, 'validFrames');
             actions.push({ type: 'deliver', sourcePeer, event: verified });
         }
         const pending = this.removePendingEvent(eventId);
         if (pending !== undefined) {
-            for (const peerId of [...pending.peers].sort()) {
+            for (const peerId of [...pending.peers].sort(compareUtf8)) {
                 actions.push(send(peerId, { type: 'frame', eventId, event: verified }));
             }
         }
-        if (route.hopLimit > 1) {
+        const remainingHops = Math.max(0, claim.hopLimit - 1);
+        if (firstDelivery && remainingHops > 0) {
             actions.push(...this.sendToSelectedPeers(peers, sourcePeer, {
-                type: 'inventory',
-                eventId,
-                eventKind: verified.kind,
-                payloadBytes,
-                hopLimit: route.hopLimit - 1,
+                type: 'inventory', eventId, eventKind: verified.kind, payloadBytes, hopLimit: remainingHops,
             }));
         }
+        this.cachedEvents.store(verified, payloadBytes, remainingHops, nowMs);
         return actions;
     }
     /** Admit by signature (unless already verified), kind and size; the encoded size is measured once. */
@@ -299,8 +312,16 @@ export class InvWantMesh {
             throw validation(`inv/want event is ${length} bytes, maximum is ${this.options.maxEventBytes}`);
         }
     }
-    storeEvent(event, payloadBytes, nowMs) {
-        this.cachedEvents.store(event, payloadBytes, nowMs);
+    peerUnfulfilledLimitReached(peerId) {
+        if (this.options.maxSeenEvents < 16)
+            return false;
+        const limit = Math.floor(this.options.maxSeenEvents / 4);
+        let count = 0;
+        for (const route of this.upstreamRoutes.values()) {
+            if (!route.fulfilled && route.providers.has(peerId) && ++count >= limit)
+                return true;
+        }
+        return false;
     }
     rememberInventory(eventId, nowMs) {
         if ((this.seenInventories.get(eventId) ?? 0) > nowMs)
@@ -311,7 +332,15 @@ export class InvWantMesh {
                 if (oldest === undefined)
                     break;
                 this.seenInventories.delete(oldest);
+                const evicted = this.upstreamRoutes.get(oldest);
                 this.upstreamRoutes.delete(oldest);
+                if (evicted !== undefined && !evicted.fulfilled) {
+                    for (const peerId of evicted.providers.keys()) {
+                        if (!evicted.transportDisruptedPeerIds.has(peerId)) {
+                            this.peerBehaviors.record(peerId, UNSERVED_INVENTORY_PENALTY, 'unservedInventories');
+                        }
+                    }
+                }
                 this.removePendingEvent(oldest);
                 this.wantForwarded.delete(oldest);
             }
@@ -361,9 +390,7 @@ export class InvWantMesh {
         for (const route of this.upstreamRoutes.values()) {
             if (route.fulfilled || route.expiresAtMs > nowMs)
                 continue;
-            if (!route.transportDisruptedPeerIds.has(route.peerId))
-                this.peerBehaviors.record(route.peerId, UNSERVED_INVENTORY_PENALTY, 'unservedInventories');
-            for (const peerId of route.alternatePeerIds) {
+            for (const peerId of route.providers.keys()) {
                 if (!route.transportDisruptedPeerIds.has(peerId))
                     this.peerBehaviors.record(peerId, UNSERVED_INVENTORY_PENALTY, 'unservedInventories');
             }

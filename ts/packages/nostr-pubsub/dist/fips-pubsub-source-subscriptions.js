@@ -1,4 +1,4 @@
-import { matchFilters } from 'nostr-tools/filter';
+import { subscriptionFiltersMatch } from './filter.js';
 import { fipsEndpointSource, SOURCE_PRIORITY_FIPS_ENDPOINT } from './source.js';
 import { FipsPubsubWireCodec } from './wire.js';
 // A timer also coalesces separate worker MessageEvents, unlike a microtask.
@@ -75,6 +75,7 @@ export class FipsSourceSubscriptions {
         const decoded = this.codec.decodeFrame(this.codec.encodeFrame({ type: 'req', subscriptionId: RESERVED_SUBSCRIPTION_ID, filters }));
         if (decoded.type !== 'req')
             throw new Error('Invalid FIPS source filters');
+        this.client.validateSubscriptionFilters(decoded.filters);
         return decoded.filters;
     }
     filters(batch) { return [...batch.interests].flatMap(entry => entry.filters); }
@@ -126,7 +127,7 @@ export class FipsSourceSubscriptions {
         const incoming = { event, source: fipsEndpointSource(peerId), priority: SOURCE_PRIORITY_FIPS_ENDPOINT };
         let failure;
         for (const entry of batch.interests) {
-            if (!entry.handlers.size || entry.recent.has(event.id) || !matchFilters(entry.filters, event))
+            if (!entry.handlers.size || entry.recent.has(event.id) || !subscriptionFiltersMatch(entry.filters, event))
                 continue;
             entry.recent.set(event.id, incoming);
             if (entry.recent.size > this.client.limits.maxReplayEvents)

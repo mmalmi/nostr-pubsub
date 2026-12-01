@@ -4,6 +4,16 @@ import type { RuntimeEventStore, RuntimeOutboxEntry, RuntimePendingScope, Runtim
 type Destination = Pick<RuntimePublishOptions, 'relays' | 'sources'>;
 type Update = (current: RuntimeOutboxEntry | undefined) => RuntimeOutboxEntry | undefined;
 const writers = new WeakMap<RuntimeEventStore, Promise<void>>();
+const lanePolicies = new WeakMap<RuntimeEventStore, (event: NostrEvent) => boolean>();
+
+/** Bind a store wrapper to its publication lane predicate so direct publish cannot bypass it. */
+export function registerPublicationLanePolicy(store: RuntimeEventStore, allowed: (event: NostrEvent) => boolean): void {
+  lanePolicies.set(store, allowed);
+}
+
+export function publicationLaneAllows(store: RuntimeEventStore, event: NostrEvent): boolean {
+  return lanePolicies.get(store)?.(event) ?? true;
+}
 
 /** Older stores key complete records by event ID. Serialize their read/modify/write across runtime owners. */
 export function updatePending(store: RuntimeEventStore, id: string, update: Update): Promise<void> {

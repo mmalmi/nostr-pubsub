@@ -197,6 +197,9 @@ export class SimplePoolNostrRelayTransport {
         // A concrete relay publish resolves only after its positive OK response.
         const attempts = this.pool.ensureRelay
             ? relays.map(async (url) => {
+                if (this.pool.allowConnectingToRelay?.(url, ['write', verified]) === false) {
+                    throw new Error('Relay connection declined');
+                }
                 const relay = await this.pool.ensureRelay(url, { connectionTimeout: this.publishTimeoutMs });
                 relay.publishTimeout = this.publishTimeoutMs;
                 return relay.publish(verified);

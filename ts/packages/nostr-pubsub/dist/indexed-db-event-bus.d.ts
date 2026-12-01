@@ -1,5 +1,5 @@
 import type { EventBus, PublishReport, QueryReport } from './event-bus.js';
-import type { EventRetentionPolicy } from './filter.js';
+import { type EventRetentionPolicy } from './filter.js';
 import { type EventSource } from './source.js';
 import { type NostrEvent, type NostrFilter, type QueryOptions } from './types.js';
 /** Atomic browser storage across tabs/workers. Use a database name specific to

@@ -1,4 +1,6 @@
 import { AbstractSimplePool, type AbstractPoolConstructorOptions } from 'nostr-tools/abstract-pool';
+/** Maximum relay-supplied rate-limit delay honored (1 hour). */
+export declare const MAX_RELAY_RATE_LIMIT_MS = 3600000;
 /** The relay may ask for backoff without specifying a duration. */
 export declare class RelayRateLimitError extends Error {
     readonly relay: string;

@@ -1,6 +1,6 @@
 import { RateLimitAwarePool, withPublishRateLimit } from './relay-rate-limit.js';
 import { verifyEvent } from 'nostr-tools/pure';
-import { matchFilter, matchFilters } from 'nostr-tools/filter';
+import { matchNostrFilter, subscriptionFiltersMatch } from './filter.js';
 import { createSimplePoolNostrRelayVerificationBoundary } from './simple-pool-relay-transport.js';
 import { verifyNostrEvent, validateQueryOptions } from './types.js';
 import { RuntimeReconciliation } from './runtime-reconciliation.js';
@@ -155,7 +155,7 @@ export class RuntimeRelays {
         catch (error) {
             if (!errorText(error).startsWith('auth-required:') || !this.options.signAuthEvent)
                 throw error;
-            await relay.auth(async (template) => verifyNostrEvent(await this.options.signAuthEvent(url, template)));
+            await authenticateRelay(relay, url, this.options.signAuthEvent, timeout);
             await publish();
         }
     }
@@ -252,13 +252,14 @@ export class RuntimeRelays {
                 if (!current())
                     return;
                 const event = this.boundary.admitEvent(raw);
+                const nowSeconds = Math.floor(Date.now() / 1000);
                 for (const [index, filter] of original.entries())
-                    if (matchFilter(filter, event)) {
+                    if (matchNostrFilter(filter, event)) {
                         const key = keys[index];
-                        link.latest.set(key, Math.max(link.latest.get(key) ?? 0, event.created_at));
+                        link.latest.set(key, Math.max(link.latest.get(key) ?? 0, Math.min(event.created_at, nowSeconds)));
                     }
                 for (const entry of batch.entries)
-                    if (!entry.closed && matchFilters(entry.filters, event))
+                    if (!entry.closed && subscriptionFiltersMatch(entry.filters, event))
                         entry.event(event, url);
             };
             const subscription = relay.prepareSubscription(filters, {
@@ -281,7 +282,7 @@ export class RuntimeRelays {
                         link.authenticating = true;
                         // AUTH is initial setup, not a failed historical result. Keep the
                         // caller's deadline active while awaiting its acknowledgment.
-                        void relay.auth(async (template) => verifyNostrEvent(await this.options.signAuthEvent(url, template)))
+                        void authenticateRelay(relay, url, this.options.signAuthEvent, this.options.publishTimeoutMs ?? 5000)
                             .then(() => { if (current())
                             void this.connect(batch, url, link); })
                             .catch(error => { if (current())
@@ -364,6 +365,38 @@ function normalizeRelays(urls) {
         }))];
 }
 function errorText(error) { return error instanceof Error ? error.message : String(error); }
+async function authenticateRelay(relay, url, signAuthEvent, timeoutMs) {
+    const internal = relay;
+    if (typeof internal.challenge !== 'string' || !internal.challenge)
+        throw new Error('Relay sent an invalid AUTH challenge');
+    relay.publishTimeout = timeoutMs;
+    let timer;
+    let rejectAttempt;
+    const aborted = new Promise((_resolve, reject) => { rejectAttempt = reject; });
+    try {
+        await Promise.race([
+            relay.auth(async (template) => {
+                try {
+                    return verifyNostrEvent(await signAuthEvent(url, template));
+                }
+                catch (error) {
+                    rejectAttempt(error);
+                    throw error;
+                }
+            }),
+            aborted,
+            new Promise((_resolve, reject) => { timer = setTimeout(() => reject(new Error('auth timed out')), timeoutMs); }),
+        ]);
+    }
+    catch (error) {
+        internal.authPromise = undefined;
+        throw error;
+    }
+    finally {
+        if (timer !== undefined)
+            clearTimeout(timer);
+    }
+}
 /** Bound duplicate verification work without trusting event IDs or public verified markers. */
 export function boundedVerifier(verify) {
     const known = new Map();

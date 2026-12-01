@@ -20,6 +20,10 @@ export class RelayReconciliationCapabilities {
         let supported = false;
         try {
             const endpoint = new URL(url);
+            if ((endpoint.protocol !== 'wss:' && endpoint.protocol !== 'ws:')
+                || endpoint.username || endpoint.password) {
+                return false;
+            }
             endpoint.protocol = endpoint.protocol === 'wss:' ? 'https:' : 'http:';
             const response = await this.fetcher(endpoint.toString(), {
                 headers: { Accept: 'application/nostr+json' }, credentials: 'omit', redirect: 'error', signal: controller.signal,

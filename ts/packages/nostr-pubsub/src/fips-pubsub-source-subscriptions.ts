@@ -1,4 +1,4 @@
-import { matchFilters } from 'nostr-tools/filter';
+import { subscriptionFiltersMatch } from './filter.js';
 import type { NostrEventSubscription, QueryEvent } from './event-bus.js';
 import type { FipsNostrPubsubClient } from './fips-pubsub-client.js';
 import { fipsEndpointSource, SOURCE_PRIORITY_FIPS_ENDPOINT } from './source.js';
@@ -76,6 +76,7 @@ export class FipsSourceSubscriptions {
     }
     const decoded = this.codec.decodeFrame(this.codec.encodeFrame({ type: 'req', subscriptionId: RESERVED_SUBSCRIPTION_ID, filters }));
     if (decoded.type !== 'req') throw new Error('Invalid FIPS source filters');
+    this.client.validateSubscriptionFilters(decoded.filters);
     return decoded.filters;
   }
   private filters(batch: Batch): NostrFilter[] { return [...batch.interests].flatMap(entry => entry.filters); }
@@ -110,7 +111,7 @@ export class FipsSourceSubscriptions {
     const incoming = { event, source: fipsEndpointSource(peerId), priority: SOURCE_PRIORITY_FIPS_ENDPOINT };
     let failure: unknown;
     for (const entry of batch.interests) {
-      if (!entry.handlers.size || entry.recent.has(event.id) || !matchFilters(entry.filters, event)) continue;
+      if (!entry.handlers.size || entry.recent.has(event.id) || !subscriptionFiltersMatch(entry.filters, event)) continue;
       entry.recent.set(event.id, incoming);
       if (entry.recent.size > this.client.limits.maxReplayEvents) entry.recent.delete(entry.recent.keys().next().value!);
       for (const receive of [...entry.handlers]) { try { receive(incoming); } catch (error) { failure = error; } }

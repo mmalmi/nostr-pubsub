@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.43
+
+Harden TypeScript event filtering, signature verification caching, InvWant mesh admission, relay URL validation, rate-limit clamping, private publication lanes, NIP-42 AUTH handling, and FIPS receiver role / record-header bounds:
+
+- Enforce `until: 0` and indexed tag matching in `matchNostrFilter`.
+- Isolate custom verifiers from the default `verifyNostrEvent` cache.
+- Harden codec parsing against hostile payloads and reject uppercase hex identifiers.
+- Prevent cross-peer metadata squatting and score farming in `InvWantMesh`.
+- Reject non-canonical IPv4 and reserved-TLD relay SSRF inputs and non-WebSocket capability URLs; clamp relay-supplied rate-limit backoff delays.
+- Enforce `publicationLaneStore` on `requireAck`/`queue:false`, tighten `privateEnvelopeAllowed`, and avoid hanging on malformed NIP-42 AUTH challenges or throwing signers.
+- Block `group_roster` `d`-tags and DM kinds on FIPS receiver role, isolate `INV` metadata, flag oversized record headers, and update `nostr-pubsub-reconcile` to `0.1.3`.
+
 ## 0.5.42
 
 Index `MemoryEventStore` by ID, author, kind, and author+kind in block-ordered query storage with inline cached expiration checks, eliminating full-store scans and front-of-array shifts during event admission and cache queries. Share the runtime's bounded complete-body signature verification cache across local cache replays, durable sources, and relay deliveries while still rejecting any tampered row.

@@ -1,7 +1,7 @@
 import { RateLimitAwarePool, withPublishRateLimit } from './relay-rate-limit.js';
 import type { SubCloser } from 'nostr-tools/abstract-pool';
 import { verifyEvent } from 'nostr-tools/pure';
-import { matchFilter, matchFilters } from 'nostr-tools/filter';
+import { matchNostrFilter, subscriptionFiltersMatch } from './filter.js';
 import { createSimplePoolNostrRelayVerificationBoundary } from './simple-pool-relay-transport.js';
 import { verifyNostrEvent, validateQueryOptions, type NostrEvent, type NostrEventVerifier, type NostrFilter, type NostrVerifiedEvent, type QueryOptions } from './types.js';
 import type { NostrRuntimeOptions, RuntimeQueryResult, RuntimeRelayStats } from './runtime-types.js';
@@ -140,7 +140,7 @@ export class RuntimeRelays {
     try { await publish(); }
     catch (error) {
       if (!errorText(error).startsWith('auth-required:') || !this.options.signAuthEvent) throw error;
-      await relay.auth(async (template) => verifyNostrEvent(await this.options.signAuthEvent!(url, template)));
+      await authenticateRelay(relay, url, this.options.signAuthEvent, timeout);
       await publish();
     }
   }
@@ -217,11 +217,12 @@ export class RuntimeRelays {
       const deliver = (raw: NostrEvent): void => {
         if (!current()) return;
         const event = this.boundary.admitEvent(raw);
-        for (const [index, filter] of original.entries()) if (matchFilter(filter, event)) {
+        const nowSeconds = Math.floor(Date.now() / 1000);
+        for (const [index, filter] of original.entries()) if (matchNostrFilter(filter, event)) {
           const key = keys[index]!;
-          link.latest.set(key, Math.max(link.latest.get(key) ?? 0, event.created_at));
+          link.latest.set(key, Math.max(link.latest.get(key) ?? 0, Math.min(event.created_at, nowSeconds)));
         }
-        for (const entry of batch.entries) if (!entry.closed && matchFilters(entry.filters, event)) entry.event(event, url);
+        for (const entry of batch.entries) if (!entry.closed && subscriptionFiltersMatch(entry.filters, event)) entry.event(event, url);
       };
       const subscription = relay.prepareSubscription(filters, {
         id: `pubsub-${++this.serial}`,
@@ -237,7 +238,7 @@ export class RuntimeRelays {
             link.authenticating = true;
             // AUTH is initial setup, not a failed historical result. Keep the
             // caller's deadline active while awaiting its acknowledgment.
-            void relay.auth(async template => verifyNostrEvent(await this.options.signAuthEvent!(url, template)))
+            void authenticateRelay(relay, url, this.options.signAuthEvent, this.options.publishTimeoutMs ?? 5000)
               .then(() => { if (current()) void this.connect(batch, url, link); })
               .catch(error => { if (current()) this.retry(batch, url, link, errorText(error)); });
           } else this.retry(batch, url, link, reason);
@@ -297,6 +298,37 @@ function normalizeRelays(urls: readonly string[]): string[] {
   }))];
 }
 function errorText(error: unknown): string { return error instanceof Error ? error.message : String(error); }
+
+type RelayConnection = Awaited<ReturnType<RateLimitAwarePool['ensureRelay']>>;
+
+async function authenticateRelay(
+  relay: RelayConnection,
+  url: string,
+  signAuthEvent: NonNullable<NostrRuntimeOptions['signAuthEvent']>,
+  timeoutMs: number,
+): Promise<void> {
+  const internal = relay as unknown as { challenge?: unknown; authPromise?: Promise<string> };
+  if (typeof internal.challenge !== 'string' || !internal.challenge) throw new Error('Relay sent an invalid AUTH challenge');
+  relay.publishTimeout = timeoutMs;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let rejectAttempt!: (error: unknown) => void;
+  const aborted = new Promise<never>((_resolve, reject) => { rejectAttempt = reject; });
+  try {
+    await Promise.race([
+      relay.auth(async (template) => {
+        try { return verifyNostrEvent(await signAuthEvent(url, template)); }
+        catch (error) { rejectAttempt(error); throw error; }
+      }),
+      aborted,
+      new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error('auth timed out')), timeoutMs); }),
+    ]);
+  } catch (error) {
+    internal.authPromise = undefined;
+    throw error;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 
 /** Bound duplicate verification work without trusting event IDs or public verified markers. */
 export function boundedVerifier(verify: (event: NostrEvent) => boolean): (event: NostrEvent) => boolean {

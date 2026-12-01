@@ -60,7 +60,7 @@ export class InvWantRecordDecoder {
         if (this.buffer.byteLength < INV_WANT_RECORD_PREFIX_BYTES)
             return false;
         const declared = new DataView(this.buffer.buffer, this.buffer.byteOffset, INV_WANT_RECORD_PREFIX_BYTES).getUint32(0, false);
-        return declared <= this.maxRecordBytes &&
+        return declared > this.maxRecordBytes ||
             this.buffer.byteLength >= INV_WANT_RECORD_PREFIX_BYTES + declared;
     }
 }

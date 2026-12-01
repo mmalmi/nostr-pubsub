@@ -370,7 +370,7 @@ function runReader(
       : setTimeout(() => {
         controller.abort(new DOMException('Nostr event query deadline exceeded', 'TimeoutError'));
         finish({ type: 'deadline-exceeded', stop: true });
-      }, Math.max(0, options.deadline - Date.now()));
+      }, Math.min(2_147_483_647, Math.max(0, options.deadline - Date.now())));
 
     Promise.resolve()
       .then(() => reader.query(filters, { ...options, signal: controller.signal }))

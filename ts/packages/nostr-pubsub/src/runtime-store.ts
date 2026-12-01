@@ -1,4 +1,4 @@
-import { matchFilter } from 'nostr-tools/filter';
+import { matchNostrFilter } from './filter.js';
 import type { NostrEvent, NostrFilter, QueryOptions } from './types.js';
 import type { RuntimeEventStore, RuntimeOutboxEntry } from './runtime-types.js';
 
@@ -11,11 +11,12 @@ export function selectStoredEvents(events: Iterable<NostrEvent>, filters: NostrF
   const ordered = [...events].filter((event) => !expired(event, nowSeconds)).sort(eventOrder);
   const result = new Map<string, NostrEvent>();
   for (const filter of filters) {
+    if (filter.limit !== undefined && (!Number.isSafeInteger(filter.limit) || filter.limit <= 0)) continue;
     let count = 0;
     for (const event of ordered) {
       if (options.signal?.aborted) throw abortError(options.signal.reason);
       if (filter.limit !== undefined && count >= filter.limit) break;
-      if (matchFilter(filter, event)) { result.set(event.id, event); count++; }
+      if (matchNostrFilter(filter, event)) { result.set(event.id, event); count++; }
     }
   }
   const values = [...result.values()];
@@ -26,8 +27,15 @@ export function eventOrder(a: NostrEvent, b: NostrEvent): number {
   return b.created_at - a.created_at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }
 function parseExpiration(event: NostrEvent): number | undefined {
-  const value = event.tags.find((tag) => tag[0] === 'expiration')?.[1];
-  return value !== undefined && /^\d+$/.test(value) ? Number(value) : undefined;
+  let earliest: number | undefined;
+  for (const tag of event.tags) {
+    if (tag[0] !== 'expiration') continue;
+    const value = tag[1];
+    if (value === undefined || !/^\d{1,20}$/.test(value)) continue;
+    const parsed = Number(value);
+    if (Number.isFinite(parsed) && (earliest === undefined || parsed < earliest)) earliest = parsed;
+  }
+  return earliest;
 }
 export function expired(event: NostrEvent, nowSeconds = Date.now() / 1000): boolean {
   const at = parseExpiration(event);
@@ -77,16 +85,29 @@ export async function admitRuntimeEvent(store: RuntimeEventStore, event: NostrEv
   }
   if (event.kind === 5) {
     const filters: NostrFilter[] = [];
-    const ids = event.tags.filter((tag) => tag[0] === 'e' && tag[1]).map((tag) => tag[1]!);
-    if (ids.length) filters.push({ ids, authors: [event.pubkey] });
+    const eIds = new Set<string>();
+    const aKeys = new Set<string>();
+    const aKinds = new Set<number>();
     for (const tag of event.tags) {
-      if (tag[0] !== 'a' || !tag[1]) continue;
-      const [kind, author, ...identifier] = tag[1].split(':');
-      if (author !== event.pubkey || !/^\d+$/.test(kind!)) continue;
-      filters.push({ kinds: [Number(kind)], authors: [author], ...(Number(kind) >= 30000 && identifier.join(':') ? { '#d': [identifier.join(':')] } : {}) });
+      if (tag[0] === 'e' && tag[1]) eIds.add(tag[1]);
+      else if (tag[0] === 'a' && tag[1]) {
+        const [kind, author] = tag[1].split(':');
+        if (author === event.pubkey && kind && /^\d{1,5}$/.test(kind)) {
+          const numeric = Number(kind);
+          if (numeric <= 65535) { aKeys.add(tag[1]); aKinds.add(numeric); }
+        }
+      }
     }
+    if (eIds.size) filters.push({ ids: [...eIds], authors: [event.pubkey] });
+    if (aKinds.size) filters.push({ kinds: [...aKinds], authors: [event.pubkey] });
     const previous = filters.length ? await store.query(filters) : [];
-    await store.delete(previous.filter((old) => deletedBy(old, event)).map((old) => old.id));
+    const toDelete = previous.filter((old) => {
+      if (old.pubkey !== event.pubkey || old.kind === 5 || event.created_at < old.created_at) return false;
+      if (eIds.has(old.id)) return true;
+      const address = eventAddress(old);
+      return address !== undefined && aKeys.has(address);
+    }).map((old) => old.id);
+    await store.delete(toDelete);
   }
   await store.put(event);
   return 'admitted';
@@ -144,7 +165,7 @@ export class MemoryEventStore implements RuntimeEventStore {
   private queryFilter(filter: NostrFilter, nowSeconds: number, options: QueryOptions, result: Map<string, NostrEvent>): void {
     if (options.signal?.aborted) throw abortError(options.signal.reason);
     const limit = filter.limit;
-    if ((limit !== undefined && limit <= 0) || filter.ids?.length === 0 || filter.kinds?.length === 0 || filter.authors?.length === 0) return;
+    if ((limit !== undefined && (!Number.isSafeInteger(limit) || limit <= 0)) || filter.ids?.length === 0 || filter.kinds?.length === 0 || filter.authors?.length === 0) return;
     const indexed = this.selectCandidates(filter);
     if (indexed !== undefined) {
       if (indexed.count === 0) return;
@@ -152,14 +173,14 @@ export class MemoryEventStore implements RuntimeEventStore {
         const matched: NostrEvent[] = [];
         for (const bucket of indexed.buckets) for (const entry of bucket) {
           if (options.signal?.aborted) throw abortError(options.signal.reason);
-          if ((entry.expiresAt === undefined || entry.expiresAt > nowSeconds) && matchFilter(filter, entry.event)) matched.push(entry.event);
+          if ((entry.expiresAt === undefined || entry.expiresAt > nowSeconds) && matchNostrFilter(filter, entry.event)) matched.push(entry.event);
         }
         if (matched.length > 1) matched.sort(eventOrder);
         for (const event of limit === undefined ? matched : matched.slice(0, limit)) result.set(event.id, event);
         return;
       }
     }
-    const hasUntil = Boolean(filter.until), hasSince = Boolean(filter.since);
+    const hasUntil = filter.until !== undefined, hasSince = filter.since !== undefined;
     const startBlock = hasUntil ? lowerBound(this.blocks.length, (i) => this.blocks[i]![this.blocks[i]!.length - 1]!.event.created_at > filter.until!) : 0;
     let count = 0;
     for (let blockIndex = startBlock; blockIndex < this.blocks.length; blockIndex++) {
@@ -169,7 +190,7 @@ export class MemoryEventStore implements RuntimeEventStore {
         if (options.signal?.aborted) throw abortError(options.signal.reason);
         const entry = block[index]!;
         if (hasSince && entry.event.created_at < filter.since!) return;
-        if ((entry.expiresAt === undefined || entry.expiresAt > nowSeconds) && matchFilter(filter, entry.event)) {
+        if ((entry.expiresAt === undefined || entry.expiresAt > nowSeconds) && matchNostrFilter(filter, entry.event)) {
           result.set(entry.event.id, entry.event);
           if (limit !== undefined && ++count >= limit) return;
         }

@@ -38,10 +38,10 @@ export class InvWantCodec {
         if (!isRecord(value))
             throw validation('invalid inv/want JSON: envelope must be an object');
         if (value.protocol !== this.protocol) {
-            throw validation(`unsupported inv/want protocol ${JSON.stringify(value.protocol)}`);
+            throw validation(`unsupported inv/want protocol ${describeUntrusted(value.protocol)}`);
         }
         if (value.version !== this.version) {
-            throw validation(`unsupported inv/want version ${String(value.version)}`);
+            throw validation(`unsupported inv/want version ${describeUntrusted(value.version)}`);
         }
         return messageFromWire(value.message);
     }
@@ -95,7 +95,7 @@ function messageFromWire(value) {
                 event: eventFromWire(value.event),
             };
         default:
-            throw validation(`invalid inv/want message type ${String(value.type)}`);
+            throw validation(`invalid inv/want message type ${describeUntrusted(value.type)}`);
     }
 }
 function eventToWire(event) {
@@ -119,11 +119,11 @@ function eventFromWire(value) {
         throw validation('invalid inv/want event tags');
     }
     if (typeof value.id !== 'string' ||
-        !/^[0-9a-fA-F]{64}$/.test(value.id) ||
+        !/^[0-9a-f]{64}$/.test(value.id) ||
         typeof value.pubkey !== 'string' ||
-        !/^[0-9a-fA-F]{64}$/.test(value.pubkey) ||
+        !/^[0-9a-f]{64}$/.test(value.pubkey) ||
         typeof value.sig !== 'string' ||
-        !/^[0-9a-fA-F]{128}$/.test(value.sig) ||
+        !/^[0-9a-f]{128}$/.test(value.sig) ||
         typeof value.content !== 'string') {
         throw validation('invalid inv/want event structure');
     }
@@ -138,8 +138,8 @@ function eventFromWire(value) {
     };
 }
 function requireEventId(value) {
-    if (typeof value !== 'string' || !/^[0-9a-fA-F]{64}$/.test(value)) {
-        throw validation(`invalid inv/want event id ${String(value)}`);
+    if (typeof value !== 'string' || !/^[0-9a-f]{64}$/.test(value)) {
+        throw validation(`invalid inv/want event id ${describeUntrusted(value)}`);
     }
     return value;
 }
@@ -163,15 +163,23 @@ function requireU32(value, field) {
 }
 function requireNonNegativeSafeInteger(value, field) {
     if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
-        throw validation(`invalid inv/want ${field} ${String(value)}`);
+        throw validation(`invalid inv/want ${field} ${describeUntrusted(value)}`);
     }
     return value;
 }
 function requireSafeInteger(value, field) {
     if (typeof value !== 'number' || !Number.isSafeInteger(value)) {
-        throw validation(`invalid inv/want ${field} ${String(value)}`);
+        throw validation(`invalid inv/want ${field} ${describeUntrusted(value)}`);
     }
     return value;
+}
+function describeUntrusted(value) {
+    if (typeof value === 'string')
+        return JSON.stringify(value.length > 64 ? `${value.slice(0, 64)}...` : value);
+    if (typeof value === 'number' || typeof value === 'boolean' || value === null || value === undefined) {
+        return String(value);
+    }
+    return `[${Array.isArray(value) ? 'array' : typeof value}]`;
 }
 function isRecord(value) {
     return value !== null && typeof value === 'object' && !Array.isArray(value);

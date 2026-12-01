@@ -1,5 +1,6 @@
 import { splitRelayDiscoveryFilters } from './discovery-scope.js';
 import { isPrivateRelayEvent } from './private-relay-publisher.js';
+import { privatePeerEvent } from './public-peer-source.js';
 /** Keep the live receiver, anonymous private sending and public lookups separate.
  * Public gossip remains queued; the publisher's event-specific remote receipt
  * passes through unchanged so a real provider acceptance can retire its event. */
@@ -24,6 +25,8 @@ export function createScopedFipsSource(options) {
             requireOpen();
             if (isPrivateRelayEvent(event))
                 return options.publisher.publish(event, origin);
+            if (privatePeerEvent(event))
+                throw new Error('Private event cannot be published on a public FIPS receiver');
             if (!options.receiver.publish)
                 throw new Error('Public FIPS publication is unavailable');
             return options.receiver.publish(event, origin);

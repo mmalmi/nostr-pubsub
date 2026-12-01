@@ -17,6 +17,7 @@ export declare class PubsubPeerSubscriptionStore {
     private readonly limitsValue;
     private readonly peers;
     private readonly peerOrder;
+    private totalBytes;
     constructor(limits?: PubsubSubscriptionLimits);
     limits(): PubsubSubscriptionLimits;
     peerCount(): number;

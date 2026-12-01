@@ -1,5 +1,5 @@
 import { verifiedSymbol, verifyEvent } from 'nostr-tools/pure';
-const verifiedEventCopies = new WeakSet();
+const verifiedEventVerifiers = new WeakMap();
 const NOSTR_HEX_32_BYTES = /^[0-9a-f]{64}$/;
 const NOSTR_HEX_64_BYTES = /^[0-9a-f]{128}$/;
 export function validateQueryOptions(options) {
@@ -27,9 +27,12 @@ export class PubsubError extends Error {
 }
 export function verifyNostrEvent(event, verifier = verifyEvent) {
     // Adjacent protocol layers can receive a defensive object created by this
-    // module (for example FIPS wire decode followed by kind-policy admission).
-    // The private WeakSet cannot be spoofed through the public verified symbol.
-    if (verifiedEventCopies.has(event)) {
+    // module (for example FIPS wire decode followed by kind-policy admission, or
+    // an explicit batch verifier boundary). The private WeakMap cannot be spoofed
+    // through the public verified symbol, and custom sync verifiers never trust
+    // another verifier's admission or pollute the default verifier cache.
+    const verifiedOrigin = verifiedEventVerifiers.get(event);
+    if (verifiedOrigin === verifier || (verifier === verifyEvent && verifiedOrigin === 'batch')) {
         return copyVerifiedNostrEvent(event);
     }
     const candidate = cloneNostrEvent(event);
@@ -38,7 +41,7 @@ export function verifyNostrEvent(event, verifier = verifyEvent) {
     }
     const verified = candidate;
     verified[verifiedSymbol] = true;
-    return freezeVerifiedEvent(verified);
+    return freezeVerifiedEvent(verified, verifier);
 }
 /**
  * Admit events checked by an asynchronous trust boundary such as a Web Worker.
@@ -67,17 +70,18 @@ export async function verifyNostrEventsWith(events, verifier, options = {}) {
     return candidates.map((event) => {
         const candidate = cloneNostrEvent(event);
         candidate[verifiedSymbol] = true;
-        return freezeVerifiedEvent(candidate);
+        return freezeVerifiedEvent(candidate, 'batch');
     });
 }
 /** Defensive immutable copy for an event already checked at a trust boundary. */
 export function copyVerifiedNostrEvent(event) {
-    if (!verifiedEventCopies.has(event)) {
+    const origin = verifiedEventVerifiers.get(event);
+    if (origin === undefined) {
         throw PubsubError.validation('verified mesh paths require verifyNostrEvent output');
     }
     const candidate = cloneNostrEvent(event);
     candidate[verifiedSymbol] = true;
-    return freezeVerifiedEvent(candidate);
+    return freezeVerifiedEvent(candidate, origin);
 }
 function cloneNostrEvent(event) {
     try {
@@ -126,7 +130,7 @@ function freezeUnverifiedEvent(candidate) {
     Object.freeze(candidate.tags);
     return Object.freeze(candidate);
 }
-function freezeVerifiedEvent(candidate) {
+function freezeVerifiedEvent(candidate, origin) {
     if (!Number.isSafeInteger(candidate.created_at) ||
         candidate.created_at < 0 ||
         !Number.isSafeInteger(candidate.kind) ||
@@ -137,7 +141,7 @@ function freezeVerifiedEvent(candidate) {
     for (const tag of candidate.tags)
         Object.freeze(tag);
     Object.freeze(candidate.tags);
-    verifiedEventCopies.add(candidate);
+    verifiedEventVerifiers.set(candidate, origin);
     return Object.freeze(candidate);
 }
 function awaitExternalVerification(verification, signal) {

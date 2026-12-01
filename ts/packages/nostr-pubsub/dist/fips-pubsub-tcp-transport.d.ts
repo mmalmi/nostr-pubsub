@@ -30,6 +30,10 @@ export declare class FipsPubsubTcpTransport {
     private operation;
     private readonly connecting;
     private timer?;
+    private driveScheduled;
+    private driveNeedsPoll;
+    private readCursor;
+    private writeCursor;
     private disposed;
     constructor(endpoint: FipsDatagramEndpoint, localPeerId: string, options: FipsPubsubTcpTransportOptions, callbacks: FipsPubsubTcpTransportCallbacks, isnSeed?: bigint | number);
     connectPeer(peer: string, nowMs?: number): Promise<void>;
@@ -48,6 +52,7 @@ export declare class FipsPubsubTcpTransport {
     private acceptConnections;
     private refreshActive;
     private readActive;
+    private deliverFrame;
     private flushQueues;
     private finishRemoteCloses;
     private armTimer;

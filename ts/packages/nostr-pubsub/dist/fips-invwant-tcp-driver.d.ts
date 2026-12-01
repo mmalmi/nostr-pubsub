@@ -12,6 +12,8 @@ export declare class FipsInvWantTcpDriver {
     private active;
     private readonly queues;
     private readonly localPeerOrderKey;
+    private readCursor;
+    private writeCursor;
     private disposed;
     private constructor();
     static bind(endpoint: FipsDatagramEndpoint, localPeerId: string, stream: FipsInvWantStream, options: FipsInvWantTcpDriverOptions, isnSeed?: bigint | number): FipsInvWantTcpDriver;
@@ -32,6 +34,7 @@ export declare class FipsInvWantTcpDriver {
     private flushQueues;
     private finishRemoteCloses;
     private applyActions;
+    private applyActionsIsolated;
     private ensurePeerCapacity;
     private ensureOpen;
 }

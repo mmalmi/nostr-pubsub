@@ -165,6 +165,15 @@ function decodeFeedSync(frame: unknown[]): Extract<FipsPubsubWireMessage, { type
   return { type: 'sync', action, subscriptionId, payload };
 }
 
+const MAX_SUBSCRIPTION_ID_BYTES = 256;
+
+function validateSubscriptionId(id: string): string {
+  if (frameEncoder.encode(id).byteLength > MAX_SUBSCRIPTION_ID_BYTES) {
+    throw invalidFrame(`subscription id exceeds ${MAX_SUBSCRIPTION_ID_BYTES} bytes`);
+  }
+  return id;
+}
+
 function decodeWireMessage(value: unknown): FipsPubsubWireMessage {
   if (!Array.isArray(value)) throw invalidFrame('message must be a JSON array');
   const [messageType] = value;
@@ -177,7 +186,7 @@ function decodeWireMessage(value: unknown): FipsPubsubWireMessage {
     }
     return {
       type: 'req',
-      subscriptionId: value[1],
+      subscriptionId: validateSubscriptionId(value[1]),
       filters: value.slice(2).map(normalizeFilter),
     };
   }
@@ -185,7 +194,7 @@ function decodeWireMessage(value: unknown): FipsPubsubWireMessage {
     if (value.length !== 2 || typeof value[1] !== 'string') {
       throw invalidFrame('CLOSE requires exactly an id');
     }
-    return { type: 'close', subscriptionId: value[1] };
+    return { type: 'close', subscriptionId: validateSubscriptionId(value[1]) };
   }
   if (messageType === 'OK') {
     if (value.length !== 4 || typeof value[2] !== 'boolean' || typeof value[3] !== 'string') throw invalidFrame('OK requires event id, status and message');
@@ -199,7 +208,7 @@ function decodeWireMessage(value: unknown): FipsPubsubWireMessage {
     if (value.length === 3 && typeof value[1] === 'string') {
       return {
         type: 'event',
-        subscriptionId: value[1],
+        subscriptionId: validateSubscriptionId(value[1]),
         event: verifyNostrEvent(value[2] as NostrEvent),
       };
     }
@@ -253,6 +262,7 @@ function validateInventory(message: {
   ) {
     throw invalidFrame('INV requires at least one string subscription id');
   }
+  for (const id of message.subscriptionIds) validateSubscriptionId(id);
   if (new Set(message.subscriptionIds).size !== message.subscriptionIds.length) {
     throw invalidFrame('INV subscription ids must be unique');
   }
@@ -290,7 +300,9 @@ function normalizeFilter(value: unknown): NostrFilter {
   if ('authors' in value) filter.authors = normalizeHexArray(value.authors, 'authors');
   if ('kinds' in value) filter.kinds = normalizeIntegerArray(value.kinds, 'kinds');
   if ('search' in value) {
-    if (typeof value.search !== 'string') throw invalidFrame('filter search must be a string');
+    if (typeof value.search !== 'string') {
+      throw invalidFrame('filter search must be a string');
+    }
     filter.search = value.search;
   }
   for (const key of ['since', 'until', 'limit'] as const) {

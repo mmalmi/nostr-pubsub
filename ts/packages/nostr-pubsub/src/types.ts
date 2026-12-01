@@ -2,7 +2,7 @@ import type { Event, VerifiedEvent } from 'nostr-tools/core';
 import type { Filter } from 'nostr-tools/filter';
 import { verifiedSymbol, verifyEvent } from 'nostr-tools/pure';
 
-const verifiedEventCopies = new WeakSet<NostrVerifiedEvent>();
+const verifiedEventVerifiers = new WeakMap<NostrVerifiedEvent, NostrEventVerifier | 'batch'>();
 const NOSTR_HEX_32_BYTES = /^[0-9a-f]{64}$/;
 const NOSTR_HEX_64_BYTES = /^[0-9a-f]{128}$/;
 
@@ -64,9 +64,12 @@ export function verifyNostrEvent(
   verifier: NostrEventVerifier = verifyEvent,
 ): NostrVerifiedEvent {
   // Adjacent protocol layers can receive a defensive object created by this
-  // module (for example FIPS wire decode followed by kind-policy admission).
-  // The private WeakSet cannot be spoofed through the public verified symbol.
-  if (verifiedEventCopies.has(event as NostrVerifiedEvent)) {
+  // module (for example FIPS wire decode followed by kind-policy admission, or
+  // an explicit batch verifier boundary). The private WeakMap cannot be spoofed
+  // through the public verified symbol, and custom sync verifiers never trust
+  // another verifier's admission or pollute the default verifier cache.
+  const verifiedOrigin = verifiedEventVerifiers.get(event as NostrVerifiedEvent);
+  if (verifiedOrigin === verifier || (verifier === verifyEvent && verifiedOrigin === 'batch')) {
     return copyVerifiedNostrEvent(event as NostrVerifiedEvent);
   }
   const candidate = cloneNostrEvent(event);
@@ -75,7 +78,7 @@ export function verifyNostrEvent(
   }
   const verified = candidate as NostrVerifiedEvent;
   verified[verifiedSymbol] = true;
-  return freezeVerifiedEvent(verified);
+  return freezeVerifiedEvent(verified, verifier);
 }
 
 /**
@@ -121,18 +124,19 @@ export async function verifyNostrEventsWith(
   return candidates.map((event) => {
     const candidate = cloneNostrEvent(event) as NostrVerifiedEvent;
     candidate[verifiedSymbol] = true;
-    return freezeVerifiedEvent(candidate);
+    return freezeVerifiedEvent(candidate, 'batch');
   });
 }
 
 /** Defensive immutable copy for an event already checked at a trust boundary. */
 export function copyVerifiedNostrEvent(event: NostrVerifiedEvent): NostrVerifiedEvent {
-  if (!verifiedEventCopies.has(event)) {
+  const origin = verifiedEventVerifiers.get(event);
+  if (origin === undefined) {
     throw PubsubError.validation('verified mesh paths require verifyNostrEvent output');
   }
   const candidate = cloneNostrEvent(event) as NostrVerifiedEvent;
   candidate[verifiedSymbol] = true;
-  return freezeVerifiedEvent(candidate);
+  return freezeVerifiedEvent(candidate, origin);
 }
 
 function cloneNostrEvent(event: NostrEvent): NostrEvent {
@@ -185,7 +189,10 @@ function freezeUnverifiedEvent(candidate: NostrEvent): NostrEvent {
   return Object.freeze(candidate);
 }
 
-function freezeVerifiedEvent(candidate: NostrVerifiedEvent): NostrVerifiedEvent {
+function freezeVerifiedEvent(
+  candidate: NostrVerifiedEvent,
+  origin: NostrEventVerifier | 'batch',
+): NostrVerifiedEvent {
   if (
     !Number.isSafeInteger(candidate.created_at) ||
     candidate.created_at < 0 ||
@@ -198,7 +205,7 @@ function freezeVerifiedEvent(candidate: NostrVerifiedEvent): NostrVerifiedEvent 
 
   for (const tag of candidate.tags) Object.freeze(tag);
   Object.freeze(candidate.tags);
-  verifiedEventCopies.add(candidate);
+  verifiedEventVerifiers.set(candidate, origin);
   return Object.freeze(candidate);
 }
 

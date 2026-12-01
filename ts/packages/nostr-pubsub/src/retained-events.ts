@@ -1,10 +1,11 @@
 import { retentionAcceptsEvent, type EventRetentionPolicy } from './filter.js';
 import { eventAddress, eventOrder, selectStoredEvents } from './runtime-store.js';
-import { verifyNostrEvent, type NostrEvent, type NostrFilter, type NostrVerifiedEvent, type QueryOptions } from './types.js';
+import { validateQueryOptions, verifyNostrEvent, type NostrEvent, type NostrFilter, type NostrVerifiedEvent, type QueryOptions } from './types.js';
 
 export const MAX_RETAINED_EVENT_BYTES = 64 * 1024;
 export const MAX_RETAINED_SNAPSHOT_BYTES = 16 * 1024 * 1024;
 export const MAX_RETAINED_EVENTS = 4096;
+const utf8Encoder = new TextEncoder();
 
 /** A local snapshot of explicitly selected public events; never peer authorization. */
 export class RetainedEvents {
@@ -16,22 +17,40 @@ export class RetainedEvents {
     this.policy = structuredClone(policy);
   }
   restore(events: readonly NostrEvent[]): void {
-    const candidates = [...this.events];
+    const batchLimit = Math.min(this.policy.maxEvents, 256);
+    let candidates = [...this.events];
+    let pending: NostrVerifiedEvent[] = [];
+    const compact = () => {
+      if (!pending.length) return;
+      candidates.push(...pending);
+      pending = [];
+      candidates.sort(eventOrder);
+      const seen = new Set<string>();
+      const next: NostrVerifiedEvent[] = [];
+      for (const event of candidates) {
+        const key = eventAddress(event) ?? event.id;
+        if (seen.has(key) || !retainedEventIsCurrent(event)) continue;
+        seen.add(key);
+        next.push(event);
+        if (next.length === this.policy.maxEvents) break;
+      }
+      candidates = next;
+    };
     for (const input of events) {
       try {
-        if (bytes(input) > MAX_RETAINED_EVENT_BYTES) continue;
         const event = verifyNostrEvent(input);
-        if (retentionAcceptsEvent(this.policy, event) && retainedEventIsCurrent(event)) candidates.push(event);
+        if (bytes(event) > MAX_RETAINED_EVENT_BYTES) continue;
+        if (retentionAcceptsEvent(this.policy, event) && retainedEventIsCurrent(event)) {
+          pending.push(event);
+          if (pending.length === batchLimit) compact();
+        }
       } catch { /* Persistent bytes must pass signature admission again. */ }
     }
-    candidates.sort(eventOrder);
-    const seen = new Set<string>();
+    compact();
     const retained: NostrVerifiedEvent[] = [];
     let size = 128;
     for (const event of candidates) {
-      const key = eventAddress(event) ?? event.id;
-      if (seen.has(key) || !retainedEventIsCurrent(event)) continue;
-      seen.add(key);
+      if (!retainedEventIsCurrent(event)) continue;
       size += bytes(event) + 1;
       if (retained.length === this.policy.maxEvents || size > MAX_RETAINED_SNAPSHOT_BYTES) break;
       retained.push(event);
@@ -45,25 +64,32 @@ export class RetainedEvents {
     if (bytes(event) > MAX_RETAINED_EVENT_BYTES) return false;
     const key = eventAddress(event);
     if (key && this.events.some(old => eventAddress(old) === key && eventOrder(old, event) <= 0)) return false;
-    this.events = this.events.filter(old => retainedEventIsCurrent(old) && (!key || eventAddress(old) !== key));
-    this.events.push(event);
-    this.events.sort(eventOrder);
-    this.events.length = Math.min(this.events.length, this.policy.maxEvents);
-    let size = this.events.reduce((sum, item) => sum + bytes(item) + 1, 128);
-    while (size > MAX_RETAINED_SNAPSHOT_BYTES) size -= bytes(this.events.pop()!) + 1;
-    return this.events.some(item => item.id === event.id);
+    const next = this.events.filter(old => retainedEventIsCurrent(old) && (!key || eventAddress(old) !== key));
+    next.push(event);
+    next.sort(eventOrder);
+    next.length = Math.min(next.length, this.policy.maxEvents);
+    let size = next.reduce((sum, item) => sum + bytes(item) + 1, 128);
+    while (size > MAX_RETAINED_SNAPSHOT_BYTES) size -= bytes(next.pop()!) + 1;
+    if (!next.some(item => item.id === event.id)) return false;
+    this.events = next;
+    return true;
   }
   snapshot(): NostrEvent[] { return this.events.filter(retainedEventIsCurrent).map(event => structuredClone(event)); }
   query(filters: NostrFilter[], options: QueryOptions = {}): NostrVerifiedEvent[] {
+    validateQueryOptions(options);
     return selectStoredEvents(this.events.filter(retainedEventIsCurrent), filters, options).map(event => verifyNostrEvent(event));
   }
 }
 export function retainedEventIsCurrent(event: NostrEvent): boolean {
   const now = Math.floor(Date.now() / 1000);
-  const expirationTag = event.tags.find(tag => tag[0] === 'expiration');
-  const value = expirationTag?.[1];
-  const expiration = value !== undefined && /^\d+$/.test(value) ? BigInt(value) : undefined;
-  return !(event.kind >= 20000 && event.kind < 30000) && event.created_at <= now + 300 &&
-    (expirationTag === undefined || (expiration !== undefined && expiration > BigInt(now) && expiration <= 18446744073709551615n));
+  const nowBig = BigInt(now);
+  for (const tag of event.tags) {
+    if (tag[0] !== 'expiration') continue;
+    const value = tag[1];
+    if (value === undefined || !/^\d{1,20}$/.test(value)) return false;
+    const expiration = BigInt(value);
+    if (expiration <= nowBig || expiration > 18446744073709551615n) return false;
+  }
+  return !(event.kind >= 20000 && event.kind < 30000) && event.created_at <= now + 300;
 }
-function bytes(event: NostrEvent): number { return new TextEncoder().encode(JSON.stringify(event)).length; }
+function bytes(event: NostrEvent): number { return utf8Encoder.encode(JSON.stringify(event)).length; }

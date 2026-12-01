@@ -1,5 +1,6 @@
 import { splitRelayDiscoveryFilters } from './discovery-scope.js';
 import { isPrivateRelayEvent } from './private-relay-publisher.js';
+import { privatePeerEvent } from './public-peer-source.js';
 import type { NostrEventPublisher, NostrEventReader, NostrEventSubscriber, NostrEventSubscription } from './event-bus.js';
 import type { RuntimeSource } from './runtime-types.js';
 import type { NostrFilter } from './types.js';
@@ -36,6 +37,7 @@ export function createScopedFipsSource(options: ScopedFipsSourceOptions): Runtim
     async publish(event, origin) {
       requireOpen();
       if (isPrivateRelayEvent(event)) return options.publisher.publish(event, origin);
+      if (privatePeerEvent(event)) throw new Error('Private event cannot be published on a public FIPS receiver');
       if (!options.receiver.publish) throw new Error('Public FIPS publication is unavailable');
       return options.receiver.publish(event, origin);
     },

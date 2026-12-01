@@ -16,6 +16,7 @@ export interface InvWantMeshRetainedState {
 export interface CachedInvWantEvent {
     event: NostrVerifiedEvent;
     payloadBytes: number;
+    remainingHopLimit: number;
 }
 /** Exact payload accounting plus count- and byte-bounded FIFO eviction. */
 export declare class BoundedEventCache {
@@ -30,8 +31,9 @@ export declare class BoundedEventCache {
     get payloadBytes(): number;
     has(eventId: string): boolean;
     get(eventId: string): NostrVerifiedEvent | undefined;
-    orderedEvents(): CachedInvWantEvent[];
-    store(event: NostrVerifiedEvent, payloadBytes: number, nowMs: number): void;
+    serveWant(eventId: string, peerId: string): NostrVerifiedEvent | undefined;
+    orderedEventsForReplay(peerId: string): CachedInvWantEvent[];
+    store(event: NostrVerifiedEvent, payloadBytes: number, remainingHopLimit: number, nowMs: number): void;
     prune(nowMs: number): void;
     private evictOldest;
 }

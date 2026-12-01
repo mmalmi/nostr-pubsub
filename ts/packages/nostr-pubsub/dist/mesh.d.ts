@@ -51,7 +51,7 @@ export declare class InvWantMesh {
     private acceptEvent;
     private validateKind;
     private validateEventLength;
-    private storeEvent;
+    private peerUnfulfilledLimitReached;
     private rememberInventory;
     private removePendingEvent;
     private rememberDelivered;

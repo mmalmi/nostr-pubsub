@@ -27,6 +27,10 @@ export class FipsPubsubTcpTransport {
     operation = Promise.resolve();
     connecting = new Map();
     timer;
+    driveScheduled = false;
+    driveNeedsPoll = false;
+    readCursor = 0;
+    writeCursor = 0;
     disposed = false;
     constructor(endpoint, localPeerId, options, callbacks, isnSeed = 1n) {
         this.options = options;
@@ -77,7 +81,7 @@ export class FipsPubsubTcpTransport {
         const id = await transport('connect TCP/FIPS Nostr pubsub peer', this.tcp.connect(peer, nowMs));
         const authenticated = await this.tcp.peer(id);
         if (authenticated !== peer) {
-            await this.tcp.abort(id);
+            await abortTcpConnectionIfPresent(this.tcp, id);
             throw storage('outbound TCP/FIPS stream peer identity changed');
         }
         this.connections.set(id, { peer, direction: 'outbound' });
@@ -108,7 +112,7 @@ export class FipsPubsubTcpTransport {
         if (this.active.delete(peer))
             this.callbacks.disconnected(peer);
         this.inputs.delete(peer);
-        this.queues.restart(peer);
+        this.queues.delete(peer);
     }
     connectedPeerIds() { return [...this.active.keys()]; }
     connectedPeerCount() {
@@ -145,13 +149,20 @@ export class FipsPubsubTcpTransport {
     scheduleDrive(poll) {
         if (this.disposed)
             return;
-        void this.enqueueDrive(poll).catch((error) => this.callbacks.error(asError(error)));
+        this.driveNeedsPoll ||= poll;
+        if (this.driveScheduled)
+            return;
+        this.driveScheduled = true;
+        void this.enqueueDrive(false).catch((error) => this.callbacks.error(asError(error)));
     }
     enqueueDrive(poll) {
         const next = this.operation.then(async () => {
             if (this.disposed)
                 return;
-            if (poll)
+            const shouldPoll = poll || this.driveNeedsPoll;
+            this.driveScheduled = false;
+            this.driveNeedsPoll = false;
+            if (shouldPoll)
                 await transport('poll TCP/FIPS Nostr pubsub transport', this.tcp.poll());
             await this.driveReady(Date.now());
         });
@@ -159,14 +170,18 @@ export class FipsPubsubTcpTransport {
         return next;
     }
     async driveReady(nowMs) {
-        await this.acceptConnections();
-        await this.refreshActive();
-        await this.readActive(nowMs);
-        await this.flushQueues(nowMs);
-        await this.finishRemoteCloses(nowMs);
-        await this.refreshActive();
-        this.callbacks.tick(nowMs);
-        this.armTimer();
+        try {
+            await this.acceptConnections();
+            await this.refreshActive();
+            await this.readActive(nowMs);
+            await this.flushQueues(nowMs);
+            await this.finishRemoteCloses(nowMs);
+            await this.refreshActive();
+            this.callbacks.tick(nowMs);
+        }
+        finally {
+            this.armTimer();
+        }
     }
     async acceptConnections() {
         for (;;) {
@@ -175,14 +190,14 @@ export class FipsPubsubTcpTransport {
                 return;
             const peer = await this.tcp.peer(id);
             if (peer === undefined) {
-                await this.tcp.abort(id);
+                await abortTcpConnectionIfPresent(this.tcp, id);
                 continue;
             }
             try {
                 this.ensurePeerCapacity(peer);
             }
             catch {
-                await this.tcp.abort(id);
+                await abortTcpConnectionIfPresent(this.tcp, id);
                 continue;
             }
             if (!this.connections.has(id))
@@ -198,8 +213,12 @@ export class FipsPubsubTcpTransport {
                 continue;
             }
             const authenticated = await this.tcp.peer(id);
+            if (authenticated === undefined) {
+                this.connections.delete(id);
+                continue;
+            }
             if (authenticated !== connection.peer) {
-                await this.tcp.abort(id);
+                await abortTcpConnectionIfPresent(this.tcp, id);
                 this.connections.delete(id);
                 throw storage('TCP/FIPS stream peer identity changed');
             }
@@ -225,7 +244,7 @@ export class FipsPubsubTcpTransport {
             extras.push(...streams.slice(1).map(([id]) => id));
         }
         for (const id of extras) {
-            await this.tcp.abort(id);
+            await abortTcpConnectionIfPresent(this.tcp, id);
             this.connections.delete(id);
         }
         const previous = this.active;
@@ -235,7 +254,10 @@ export class FipsPubsubTcpTransport {
             if (previous.get(peer) === next.get(peer))
                 continue;
             this.inputs.delete(peer);
-            this.queues.restart(peer);
+            if (next.has(peer))
+                this.queues.restart(peer);
+            else
+                this.queues.delete(peer);
             if (previous.has(peer))
                 this.callbacks.disconnected(peer);
             if (next.has(peer))
@@ -243,46 +265,82 @@ export class FipsPubsubTcpTransport {
         }
     }
     async readActive(nowMs) {
+        const entries = [...this.active];
+        if (entries.length === 0)
+            return;
+        const start = this.readCursor % entries.length;
+        this.readCursor = (start + 1) % entries.length;
         let byteBudget = this.options.maxIoBytesPerDrive;
         let frameBudget = this.options.maxFramesPerDrive;
-        for (const [peer, id] of this.active) {
-            const decoder = this.inputs.get(peer) ?? new InvWantRecordDecoder(this.options.maxFrameBytes);
-            this.inputs.set(peer, decoder);
-            for (let turn = 0; turn < MAX_READY_INPUT_TURNS && frameBudget > 0; turn += 1) {
-                const ready = decoder.push(new Uint8Array(), frameBudget);
-                for (const frame of ready) {
-                    frameBudget -= 1;
-                    this.callbacks.frame(peer, frame);
-                }
-                if (decoder.hasCompleteRecord || byteBudget === 0)
-                    continue;
-                const maximum = Math.min(decoder.remainingCapacity, STREAM_IO_CHUNK_BYTES, byteBudget);
-                if (maximum === 0)
-                    break;
-                const bytes = await transport('read TCP/FIPS Nostr pubsub stream', this.tcp.read(id, maximum, nowMs));
-                if (bytes.byteLength === 0)
-                    break;
-                byteBudget -= bytes.byteLength;
-                const frames = decoder.push(bytes, frameBudget);
-                for (const frame of frames) {
-                    frameBudget -= 1;
-                    this.callbacks.frame(peer, frame);
-                }
-            }
+        const perPeerBytes = Math.max(STREAM_IO_CHUNK_BYTES, Math.ceil(this.options.maxIoBytesPerDrive / entries.length));
+        const perPeerFrames = Math.max(1, Math.ceil(this.options.maxFramesPerDrive / entries.length));
+        for (let offset = 0; offset < entries.length; offset += 1) {
             if (byteBudget === 0 || frameBudget === 0)
                 break;
+            const [peer, id] = entries[(start + offset) % entries.length];
+            let peerBytes = Math.min(byteBudget, perPeerBytes);
+            let peerFrames = Math.min(frameBudget, perPeerFrames);
+            try {
+                const decoder = this.inputs.get(peer) ?? new InvWantRecordDecoder(this.options.maxFrameBytes);
+                this.inputs.set(peer, decoder);
+                for (let turn = 0; turn < MAX_READY_INPUT_TURNS && peerFrames > 0; turn += 1) {
+                    const ready = decoder.push(new Uint8Array(), peerFrames);
+                    for (const frame of ready) {
+                        peerFrames -= 1;
+                        frameBudget -= 1;
+                        this.deliverFrame(peer, frame);
+                    }
+                    if (peerFrames === 0 || decoder.hasCompleteRecord || peerBytes === 0)
+                        continue;
+                    const maximum = Math.min(decoder.remainingCapacity, STREAM_IO_CHUNK_BYTES, peerBytes);
+                    if (maximum === 0)
+                        break;
+                    const bytes = await transport('read TCP/FIPS Nostr pubsub stream', this.tcp.read(id, maximum, nowMs));
+                    if (bytes.byteLength === 0)
+                        break;
+                    peerBytes -= bytes.byteLength;
+                    byteBudget -= bytes.byteLength;
+                    const frames = decoder.push(bytes, peerFrames);
+                    for (const frame of frames) {
+                        peerFrames -= 1;
+                        frameBudget -= 1;
+                        this.deliverFrame(peer, frame);
+                    }
+                }
+            }
+            catch (error) {
+                this.callbacks.error(asError(error));
+                await this.abortPeerOnce(peer);
+            }
+        }
+    }
+    deliverFrame(peer, frame) {
+        try {
+            this.callbacks.frame(peer, frame);
+        }
+        catch (error) {
+            this.callbacks.error(asError(error));
         }
     }
     async flushQueues(nowMs) {
+        const entries = [...this.active];
+        if (entries.length === 0)
+            return;
+        const start = this.writeCursor % entries.length;
+        this.writeCursor = (start + 1) % entries.length;
         let budget = this.options.maxIoBytesPerDrive;
-        for (const [peer, id] of this.active) {
-            while (budget > 0) {
-                const chunk = this.queues.nextChunk(peer, Math.min(STREAM_IO_CHUNK_BYTES, budget));
+        const perPeerBytes = Math.max(STREAM_IO_CHUNK_BYTES, Math.ceil(this.options.maxIoBytesPerDrive / entries.length));
+        for (let offset = 0; offset < entries.length && budget > 0; offset += 1) {
+            const [peer, id] = entries[(start + offset) % entries.length];
+            let peerBudget = Math.min(budget, perPeerBytes);
+            while (peerBudget > 0) {
+                const chunk = this.queues.nextChunk(peer, Math.min(STREAM_IO_CHUNK_BYTES, peerBudget));
                 if (chunk === undefined)
                     break;
                 const accepted = await transport('write TCP/FIPS Nostr pubsub stream', this.tcp.write(id, chunk, nowMs));
                 if (accepted === 0)
                     break;
+                peerBudget -= accepted;
                 budget -= accepted;
                 this.queues.accept(peer, accepted);
             }

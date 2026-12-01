@@ -5,6 +5,8 @@ import { boundedPositive, nonNegative, requireKind } from './mesh-state.js';
 export const DEFAULT_ROUTE_TTL_MS = 2 * 60 * 1_000;
 export const DEFAULT_EVENT_TTL_MS = 10 * 60 * 1_000;
 export const MAX_UPSTREAM_PROVIDERS_PER_EVENT = 3;
+export const MAX_CACHED_WANTS_PER_PEER = 4;
+export const MAX_SERVED_PEERS_PER_CACHED_EVENT = 256;
 export const MAX_TRACKED_PEER_BEHAVIORS = 4_096;
 export const MIN_PEER_BEHAVIOR_SAMPLES = 3;
 export const VALID_FRAME_REWARD = 20;

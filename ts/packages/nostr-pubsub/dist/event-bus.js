@@ -1,4 +1,4 @@
-import { matchFilter } from 'nostr-tools/filter';
+import { matchNostrFilter } from './filter.js';
 import { allowWithPriority, reportParts } from './policy.js';
 import { verifyNostrEvent, validateQueryOptions, } from './types.js';
 export class InMemoryEventBus {
@@ -19,8 +19,8 @@ export class InMemoryEventBus {
             if (!this.events.has(verifiedEvent.id))
                 this.events.set(verifiedEvent.id, stored);
             for (const subscription of this.subscriptions) {
-                if (subscription.filters.some((filter) => matchFilter(filter, verifiedEvent))) {
-                    subscription.handler(stored);
+                if (subscription.filters.some((filter) => matchNostrFilter(filter, verifiedEvent))) {
+                    subscription.handler({ ...stored });
                 }
             }
         }
@@ -34,11 +34,17 @@ export class InMemoryEventBus {
         const effectiveFilters = filters.length === 0 ? [{}] : filters;
         for (const filter of effectiveFilters) {
             let matched = 0;
-            const filterResultLimit = typeof filter.limit === 'number' ? filter.limit : undefined;
+            const filterResultLimit = filter.limit === undefined
+                ? undefined
+                : Number.isSafeInteger(filter.limit) && filter.limit >= 0
+                    ? filter.limit
+                    : (() => {
+                        throw new RangeError('Query filter limit must be a non-negative safe integer');
+                    })();
             for (const stored of ordered) {
                 if (filterResultLimit !== undefined && matched >= filterResultLimit)
                     break;
-                if (!matchFilter(filter, stored.event))
+                if (!matchNostrFilter(filter, stored.event))
                     continue;
                 matched += 1;
                 if (!byId.has(stored.event.id))

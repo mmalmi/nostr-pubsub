@@ -126,19 +126,17 @@ export function acceptEvent(
   peerId: string,
   message: Extract<FipsPubsubWireMessage, { type: 'event' }>,
 ): void {
-  let hopLimit = context.maxHops;
+  if (message.subscriptionId === undefined) return;
   const offeredIds: string[] = [];
-  if (message.subscriptionId !== undefined) {
-    const completed = context.invWant.complete(
-      peerId,
-      message.subscriptionId,
-      message.event.id,
-      message.event.kind,
-      eventPayloadBytes(message.event), offeredIds,
-    );
-    if (completed === undefined) return;
-    hopLimit = completed;
-  }
+  const completed = context.invWant.complete(
+    peerId,
+    message.subscriptionId,
+    message.event.id,
+    message.event.kind,
+    eventPayloadBytes(message.event), offeredIds,
+  );
+  if (completed === undefined) return;
+  const hopLimit = Math.min(completed, context.maxHops);
   if (!context.deliverEvent(peerId, message.event, offeredIds)) return;
   if (context.events.remember(message.event, peerId, hopLimit)) {
     context.forwardEvent(peerId, message.event, hopLimit);

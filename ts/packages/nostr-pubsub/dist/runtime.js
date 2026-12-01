@@ -1,6 +1,6 @@
-import { pendingPublications, publicationOptions, updatePublicationScope } from './runtime-outbox.js';
+import { pendingPublications, publicationLaneAllows, publicationOptions, updatePublicationScope } from './runtime-outbox.js';
 import { RelayRateLimitError } from './relay-rate-limit.js';
-import { matchFilters } from 'nostr-tools/filter';
+import { subscriptionFiltersMatch } from './filter.js';
 import { verifyEvent } from 'nostr-tools/pure';
 import { verifyNostrEvent, validateQueryOptions } from './types.js';
 import { localIndexSource } from './source.js';
@@ -111,7 +111,7 @@ export class NostrRuntime {
             const operation = this.writes.then(() => admitRuntimeEvent(this.store, event)).catch((error) => {
                 // Shared admission failure makes every matching history incomplete.
                 for (const listener of this.interests.candidates(event)) {
-                    if (!listener.stopped && matchFilters(listener.filters, event))
+                    if (!listener.stopped && subscriptionFiltersMatch(listener.filters, event))
                         listener.admissionError = asError(error).message;
                 }
                 throw error;
@@ -359,7 +359,7 @@ export class NostrRuntime {
         }
     }
     deliver(listener, event, info) {
-        if (listener.stopped || expired(event) || !matchFilters(listener.filters, event) || !this.acceptsOrigin(listener, info))
+        if (listener.stopped || expired(event) || !subscriptionFiltersMatch(listener.filters, event) || !this.acceptsOrigin(listener, info))
             return;
         const key = listener.options.isolated ? `${info.source}:${event.id}` : event.id;
         if (listener.seen.has(key)) {
@@ -486,6 +486,8 @@ export class NostrRuntime {
     }
     async publishOnce(raw, options, onQueued) {
         const event = verifyNostrEvent(raw, this.verifier);
+        if (!publicationLaneAllows(this.store, event))
+            throw new Error('Publication belongs to a different connection lane');
         const queue = !options.requireAck && options.queue !== false;
         const echo = !options.requireAck && options.localEcho !== false;
         if (queue)

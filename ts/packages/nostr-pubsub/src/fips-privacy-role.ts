@@ -1,5 +1,6 @@
 import { discoveryScope, isRelayDiscoveryFilter } from './discovery-scope.js';
 import { isPrivateRelayEvent, privateEnvelopeAllowed } from './private-relay-publisher.js';
+import { privatePeerEvent } from './public-peer-source.js';
 import type { NostrEvent, NostrFilter } from './types.js';
 import type { FipsPubsubWireMessage } from './wire.js';
 
@@ -28,7 +29,7 @@ export class FipsPrivacyRolePolicy {
     }
   }
   canExport(event: NostrEvent): boolean {
-    return this.role === 'full' || this.role === 'receiver' && !isPrivateRelayEvent(event) && this.publicAuthors().includes(event.pubkey);
+    return this.role === 'full' || this.role === 'receiver' && !privatePeerEvent(event) && this.publicAuthors().includes(event.pubkey);
   }
   publication(event: NostrEvent): void {
     if (!this.canExport(event)) throw new Error('Publication is forbidden on this FIPS role');
