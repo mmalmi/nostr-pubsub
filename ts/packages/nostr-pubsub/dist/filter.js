@@ -30,7 +30,8 @@ function eventTagIndex(event) {
     eventTagIndexCache.set(event, index);
     return index;
 }
-/** Strict, indexed NIP-01 + NIP-50 matcher handling `until: 0` and avoiding quadratic tag scans. */
+/** Strict, indexed NIP-01 matcher handling `until: 0` and avoiding quadratic tag scans.
+ * NIP-50 `search` matching is evaluated by search relays/indexes (multi-word, tag, and stemmed queries). */
 export function matchNostrFilter(filter, event) {
     if (filter.ids !== undefined && !cachedStringSet(filter.ids).has(event.id))
         return false;
@@ -42,11 +43,6 @@ export function matchNostrFilter(filter, event) {
         return false;
     if (filter.until !== undefined && event.created_at > filter.until)
         return false;
-    if (typeof filter.search === 'string' &&
-        filter.search.length > 0 &&
-        !event.content.toLowerCase().includes(filter.search.toLowerCase())) {
-        return false;
-    }
     let index;
     for (const key in filter) {
         if (!key.startsWith('#') || !Object.prototype.hasOwnProperty.call(filter, key))

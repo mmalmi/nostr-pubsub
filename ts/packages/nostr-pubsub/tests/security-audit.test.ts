@@ -47,6 +47,9 @@ describe('security audit regressions', () => {
     expect(matchNostrFilter({ until: 0, '#t': ['alpha'] }, atZero)).toBe(true);
     expect(matchNostrFilter({ until: 0, '#t': ['alpha'] }, atOne)).toBe(false);
     expect(matchNostrFilter({ until: 0, '#t': ['beta'] }, atZero)).toBe(false);
+    // NIP-50 search queries allow out-of-order / stemmed / tag matches evaluated by the relay or index.
+    const nip50 = sign(1, 'marketplace for iris', [], 900);
+    expect(matchNostrFilter({ kinds: [1], search: 'iris marketplace', until: 1000 }, nip50)).toBe(true);
   });
 
   it('isolates custom verifiers from the default verifyNostrEvent cache', () => {

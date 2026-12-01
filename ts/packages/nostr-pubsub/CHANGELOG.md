@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.44
+
+Preserve NIP-50 search relay/index semantics in `matchNostrFilter` instead of rejecting multi-word or tag-matched search results that do not contain the literal query substring in `event.content`.
+
 ## 0.5.43
 
 Harden TypeScript event filtering, signature verification caching, InvWant mesh admission, relay URL validation, rate-limit clamping, private publication lanes, NIP-42 AUTH handling, and FIPS receiver role / record-header bounds:

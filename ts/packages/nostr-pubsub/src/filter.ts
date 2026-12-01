@@ -31,7 +31,8 @@ function eventTagIndex(event: NostrEvent): Map<string, Set<string>> {
   return index;
 }
 
-/** Strict, indexed NIP-01 + NIP-50 matcher handling `until: 0` and avoiding quadratic tag scans. */
+/** Strict, indexed NIP-01 matcher handling `until: 0` and avoiding quadratic tag scans.
+ * NIP-50 `search` matching is evaluated by search relays/indexes (multi-word, tag, and stemmed queries). */
 export function matchNostrFilter(
   filter: NostrFilter,
   event: NostrEvent | NostrVerifiedEvent,
@@ -41,13 +42,6 @@ export function matchNostrFilter(
   if (filter.authors !== undefined && !cachedStringSet(filter.authors).has(event.pubkey)) return false;
   if (filter.since !== undefined && event.created_at < filter.since) return false;
   if (filter.until !== undefined && event.created_at > filter.until) return false;
-  if (
-    typeof filter.search === 'string' &&
-    filter.search.length > 0 &&
-    !event.content.toLowerCase().includes(filter.search.toLowerCase())
-  ) {
-    return false;
-  }
   let index: Map<string, Set<string>> | undefined;
   for (const key in filter) {
     if (!key.startsWith('#') || !Object.prototype.hasOwnProperty.call(filter, key)) continue;

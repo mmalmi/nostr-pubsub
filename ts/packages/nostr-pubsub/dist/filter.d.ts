@@ -1,5 +1,6 @@
 import type { NostrEvent, NostrFilter, NostrVerifiedEvent } from './types.js';
-/** Strict, indexed NIP-01 + NIP-50 matcher handling `until: 0` and avoiding quadratic tag scans. */
+/** Strict, indexed NIP-01 matcher handling `until: 0` and avoiding quadratic tag scans.
+ * NIP-50 `search` matching is evaluated by search relays/indexes (multi-word, tag, and stemmed queries). */
 export declare function matchNostrFilter(filter: NostrFilter, event: NostrEvent | NostrVerifiedEvent): boolean;
 export interface EventRetentionPolicy {
     filters: NostrFilter[];
