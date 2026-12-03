@@ -22,10 +22,10 @@ from urllib.parse import urlsplit
 import urllib.error
 import urllib.request
 
-HELPER_SHA256 = "83441e3f554e54dd787ac7d524facd1fd5d003d42b939073a5f031eab0d96bbe"
-# Preinstalled git-remote-htree 0.4.5, aarch64-apple-darwin, installed from the
-# crates.io archive pinned below. 0.2.150 cannot read trees written by 0.4.
-HELPER_ARCHIVE_SHA256 = "9402c6e50cb2d84cb229b9fec834f5745238fef80ed73d4f7b342b963743f903"
+HELPER_SHA256 = "8b1556d6ee6de70665107ac9b4e6b17bfa02b2418e4c7963975ba85c6f5215bf"
+# Preinstalled git-remote-htree built from hashtree commit pinned below
+# (aarch64-apple-darwin, with POST /list/<pubkey>/check owner verification).
+HELPER_SOURCE_COMMIT = "3de321b4fa5b6f83b7a43252a22b44d7957da9bd"
 TOOLCHAIN = "1.99.0"
 CRATE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
 VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
