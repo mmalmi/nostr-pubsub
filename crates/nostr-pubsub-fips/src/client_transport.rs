@@ -126,11 +126,12 @@ pub(super) async fn finish_ready_turn(
         };
         match command {
             TransportCommand::Send { peer, frame } => {
-                if inner.peer_is_in_cooldown(&peer.npub(), now_ms()) {
+                let peer_npub = peer.npub();
+                if inner.peer_is_in_cooldown(&peer_npub, now_ms()) {
                     continue;
                 }
                 if driver.queue_frame(peer, &frame).is_err()
-                    || driver.connect_peer(&peer.npub(), now_ms()).await.is_err()
+                    || driver.connect_peer(&peer_npub, now_ms()).await.is_err()
                 {
                     inner.transport_errors.fetch_add(1, Ordering::Relaxed);
                 }
@@ -269,40 +270,39 @@ pub(super) async fn process_wire_report(
     inner
         .connected_transport_peers
         .store(report.connected_peers, Ordering::Relaxed);
-    let disconnected = report
-        .disconnected
-        .iter()
-        .map(PeerIdentity::npub)
-        .collect::<HashSet<_>>();
+    let mut disconnected = HashSet::new();
     for peer in report.disconnected {
-        forget_peer_state(inner, &peer.npub());
+        let peer_npub = peer.npub();
+        forget_peer_state(inner, &peer_npub);
+        disconnected.insert(peer_npub);
     }
     let mut cooled_peers = HashSet::new();
     for peer in report.newly_connected {
-        if disconnected.contains(&peer.npub()) {
+        let peer_npub = peer.npub();
+        if disconnected.contains(&peer_npub) {
             continue;
         }
-        if inner.peer_is_in_cooldown(&peer.npub(), now_ms()) {
-            cooled_peers.insert(peer.npub());
-            forget_peer_state(inner, &peer.npub());
+        if inner.peer_is_in_cooldown(&peer_npub, now_ms()) {
+            cooled_peers.insert(peer_npub.clone());
+            forget_peer_state(inner, &peer_npub);
             let _ = driver.forget_peer(peer).await;
             continue;
         }
-        inner.reset_peer_epoch(&peer.npub());
-        if !driver.is_inbound(&peer.npub()) {
-            for frame in inner.replay_frames_for_peer(&peer.npub()) {
+        inner.reset_peer_epoch(&peer_npub);
+        if !driver.is_inbound(&peer_npub) {
+            for frame in inner.replay_frames_for_peer(&peer_npub) {
                 let _ = driver.queue_frame(peer, &frame);
             }
         }
     }
     for (peer, frame) in report.frames {
-        if disconnected.contains(&peer.npub()) {
+        let peer_npub = peer.npub();
+        if disconnected.contains(&peer_npub) {
             continue;
         }
-        if cooled_peers.contains(&peer.npub()) || inner.peer_is_in_cooldown(&peer.npub(), now_ms())
-        {
-            if cooled_peers.insert(peer.npub()) {
-                forget_peer_state(inner, &peer.npub());
+        if cooled_peers.contains(&peer_npub) || inner.peer_is_in_cooldown(&peer_npub, now_ms()) {
+            if cooled_peers.insert(peer_npub.clone()) {
+                forget_peer_state(inner, &peer_npub);
                 let _ = driver.forget_peer(peer).await;
             }
             continue;

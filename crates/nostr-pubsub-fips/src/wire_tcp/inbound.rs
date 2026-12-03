@@ -1,10 +1,11 @@
-use super::{BTreeMap, BTreeSet, Duration, Instant, PeerIdentity, ServiceRetry, WireTcpOptions};
+use super::{Duration, HashMap, HashSet, Instant, PeerIdentity, ServiceRetry, WireTcpOptions};
 use fips_tcp::wire::{FIPS_VERSION, Flags, Segment};
 
 // Silent or abandoned public clients release their bounded slot. Expiry
 // aborts every TCP tuple for that identity before the slot can be reused.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+const MIN_NPUB_CACHE_CAPACITY: usize = 256;
 
 #[derive(Clone, Copy)]
 struct InboundLease {
@@ -13,32 +14,46 @@ struct InboundLease {
 }
 
 #[derive(Default)]
-pub(super) struct InboundPeers(BTreeMap<String, InboundLease>);
+pub(super) struct InboundPeers {
+    leases: HashMap<String, InboundLease>,
+    npub_cache: HashMap<[u8; 32], String>,
+}
 
 impl InboundPeers {
     pub fn contains(&self, peer: &str) -> bool {
-        self.0.contains_key(peer)
+        self.leases.contains_key(peer)
+    }
+    pub fn is_empty(&self) -> bool {
+        self.leases.is_empty()
     }
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.leases.len()
     }
     pub fn remove(&mut self, peer: &str) {
-        self.0.remove(peer);
+        self.leases.remove(peer);
     }
 
     pub fn peers(&self) -> impl Iterator<Item = &String> {
-        self.0.keys()
+        self.leases.keys()
+    }
+
+    pub fn resolve_npub(&mut self, peer: &PeerIdentity) -> &str {
+        let key = peer.pubkey().serialize();
+        if self.npub_cache.len() >= 4096 && !self.npub_cache.contains_key(&key) {
+            self.npub_cache.clear();
+        }
+        self.npub_cache.entry(key).or_insert_with(|| peer.npub())
     }
 
     pub fn mark_established(&mut self, peer: &str, now: Instant) {
-        if let Some(lease) = self.0.get_mut(peer) {
+        if let Some(lease) = self.leases.get_mut(peer) {
             lease.established = true;
             lease.last_progress = now;
         }
     }
 
     pub fn mark_progress(&mut self, peer: &str, now: Instant) {
-        if let Some(lease) = self.0.get_mut(peer) {
+        if let Some(lease) = self.leases.get_mut(peer) {
             lease.last_progress = now;
         }
     }
@@ -48,30 +63,67 @@ impl InboundPeers {
         &mut self,
         peer: &PeerIdentity,
         bytes: &[u8],
-        selected: &BTreeMap<String, ServiceRetry>,
+        selected: &HashMap<String, ServiceRetry>,
         options: &WireTcpOptions,
         now: Instant,
     ) -> bool {
         self.admit_checked(peer, bytes, selected, options, now, &mut |_| false)
     }
 
+    #[cfg(test)]
     pub fn admit_checked(
         &mut self,
         peer: &PeerIdentity,
         bytes: &[u8],
-        selected: &BTreeMap<String, ServiceRetry>,
+        selected: &HashMap<String, ServiceRetry>,
         options: &WireTcpOptions,
         now: Instant,
         reject_peer: &mut impl FnMut(&str) -> bool,
     ) -> bool {
+        self.admit_checked_with_npub(peer, bytes, selected, options, now, reject_peer, &mut |_| {})
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn admit_checked_with_npub(
+        &mut self,
+        peer: &PeerIdentity,
+        bytes: &[u8],
+        selected: &HashMap<String, ServiceRetry>,
+        options: &WireTcpOptions,
+        now: Instant,
+        reject_peer: &mut impl FnMut(&str) -> bool,
+        on_admitted: &mut impl FnMut(&str),
+    ) -> bool {
+        let pubkey = peer.pubkey().serialize();
+        if let Some(identity) = self.npub_cache.get(&pubkey) {
+            if selected.contains_key(identity) {
+                on_admitted(identity);
+                return true;
+            }
+            if reject_peer(identity) {
+                return false;
+            }
+            if self.leases.contains_key(identity) {
+                on_admitted(identity);
+                return true;
+            }
+        }
         let identity = peer.npub();
+        let cache_limit = options
+            .peer_capacity
+            .saturating_mul(4)
+            .max(MIN_NPUB_CACHE_CAPACITY);
         if selected.contains_key(&identity) {
+            on_admitted(&identity);
+            self.cache_npub(pubkey, identity, cache_limit);
             return true;
         }
         if reject_peer(&identity) {
             return false;
         }
-        if self.0.contains_key(&identity) {
+        if self.leases.contains_key(&identity) {
+            on_admitted(&identity);
+            self.cache_npub(pubkey, identity, cache_limit);
             return true;
         }
         if self.len() >= options.inbound_peer_capacity
@@ -80,7 +132,9 @@ impl InboundPeers {
         {
             return false;
         }
-        self.0.insert(
+        on_admitted(&identity);
+        self.cache_npub(pubkey, identity.clone(), cache_limit);
+        self.leases.insert(
             identity,
             InboundLease {
                 last_progress: now,
@@ -90,11 +144,21 @@ impl InboundPeers {
         true
     }
 
-    pub fn retire(&mut self, selected: &BTreeSet<String>, now: Instant) -> Vec<PeerIdentity> {
+    fn cache_npub(&mut self, pubkey: [u8; 32], identity: String, limit: usize) {
+        if self.npub_cache.len() >= limit && !self.npub_cache.contains_key(&pubkey) {
+            self.npub_cache.clear();
+        }
+        self.npub_cache.insert(pubkey, identity);
+    }
+
+    pub fn retire(&mut self, selected: &HashSet<String>, now: Instant) -> Vec<PeerIdentity> {
+        if self.leases.is_empty() {
+            return Vec::new();
+        }
         // Release the inbound lease on promotion. The driver keeps its stream
         // and pending replies; the transport loop adds local subscriptions.
         let retired = self
-            .0
+            .leases
             .iter()
             .filter(|(peer, lease)| {
                 let timeout = if lease.established {
@@ -106,13 +170,18 @@ impl InboundPeers {
             })
             .map(|(peer, _)| peer.clone())
             .collect::<Vec<_>>();
-        retired
+        let identities = retired
             .into_iter()
             .filter_map(|peer| {
-                self.0.remove(&peer);
+                self.leases.remove(&peer);
                 PeerIdentity::from_npub(&peer).ok()
             })
-            .collect()
+            .collect();
+        if self.npub_cache.len() > self.leases.len() + selected.len() + MIN_NPUB_CACHE_CAPACITY {
+            self.npub_cache
+                .retain(|_, npub| self.leases.contains_key(npub) || selected.contains(npub));
+        }
+        identities
     }
 }
 
@@ -193,13 +262,13 @@ mod tests {
         let mut peers = InboundPeers::default();
         let now = Instant::now();
         for bytes in invalid {
-            assert!(!peers.admit(&peer(101), &bytes, &BTreeMap::new(), &options(), now));
+            assert!(!peers.admit(&peer(101), &bytes, &HashMap::new(), &options(), now));
         }
         assert_eq!(peers.len(), 0);
         assert!(peers.admit(
             &peer(101),
             &syn().encode().unwrap(),
-            &BTreeMap::new(),
+            &HashMap::new(),
             &options(),
             now
         ));
@@ -212,22 +281,22 @@ mod tests {
         let mut peers = InboundPeers::default();
         let mut opts = options();
         opts.inbound_peer_capacity = 0;
-        assert!(!peers.admit(&a, &bytes, &BTreeMap::new(), &opts, now));
+        assert!(!peers.admit(&a, &bytes, &HashMap::new(), &opts, now));
         opts.inbound_peer_capacity = 1;
-        let selected = BTreeMap::from([(b.npub(), ServiceRetry::default())]);
+        let selected = HashMap::from([(b.npub(), ServiceRetry::default())]);
         assert!(peers.admit(&a, &bytes, &selected, &opts, now));
         assert!(!peers.admit(&c, &bytes, &selected, &opts, now));
         assert!(peers.admit(&b, &[], &selected, &opts, now));
         assert_eq!(
             peers
-                .retire(&BTreeSet::from([b.npub()]), now + IDLE_TIMEOUT)
+                .retire(&HashSet::from([b.npub()]), now + IDLE_TIMEOUT)
                 .len(),
             1
         );
         assert!(peers.admit(&c, &bytes, &selected, &opts, now + IDLE_TIMEOUT));
         assert_eq!(
             peers
-                .retire(&BTreeSet::from([c.npub(), b.npub()]), now + IDLE_TIMEOUT)
+                .retire(&HashSet::from([c.npub(), b.npub()]), now + IDLE_TIMEOUT)
                 .len(),
             1
         );

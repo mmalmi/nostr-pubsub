@@ -126,7 +126,7 @@ async fn connection_admission_defers_validation_and_preserves_queued_recovery() 
         PeerIdentity::from_npub(&Identity::from_secret_bytes(&[72; 32]).unwrap().npub()).unwrap();
     let late =
         PeerIdentity::from_npub(&Identity::from_secret_bytes(&[73; 32]).unwrap().npub()).unwrap();
-    driver.select_peers(BTreeSet::from([early.npub()])).await;
+    driver.select_peers(HashSet::from([early.npub()])).await;
     driver.connect_peer(&early.npub(), 100).await.unwrap();
     driver.queue_frame(early, b"partly-written").unwrap();
     let queued = driver.queues.get_mut(&early.npub()).unwrap();
@@ -139,7 +139,7 @@ async fn connection_admission_defers_validation_and_preserves_queued_recovery() 
     assert_eq!(queued.bytes, b"partly-written".len() + 4);
 
     // A link refresh keeps queued data and the remaining retry deadline.
-    driver.select_peers(BTreeSet::from([early.npub()])).await;
+    driver.select_peers(HashSet::from([early.npub()])).await;
     driver.connect_peer(&early.npub(), u64::MAX).await.unwrap();
     assert_eq!(connection_count(&driver), 0);
     driver.connect_peer(&early.npub(), 0).await.unwrap();
@@ -154,7 +154,7 @@ async fn connection_admission_defers_validation_and_preserves_queued_recovery() 
         b"partly-written".len() + 4
     );
 
-    driver.select_peers(BTreeSet::from([late.npub()])).await;
+    driver.select_peers(HashSet::from([late.npub()])).await;
     assert!(!driver.queues.contains_key(&early.npub()));
     assert!(driver.queue_frame(early, b"delayed old command").is_err());
     assert!(driver.connect_peer(&early.npub(), 0).await.is_err());
@@ -171,7 +171,7 @@ async fn connection_admission_defers_validation_and_preserves_queued_recovery() 
     let error = driver.connect_peer(invalid, 0).await.unwrap_err();
     assert!(error.to_string().contains("no longer selected"));
     driver
-        .select_peers(BTreeSet::from([invalid.to_owned()]))
+        .select_peers(HashSet::from([invalid.to_owned()]))
         .await;
     driver
         .selected_peers
@@ -220,6 +220,58 @@ async fn assert_failed_handshake_defers_redial(driver: &mut WireTcpDriver, peer:
         0,
         "a failed service needs a fresh cooldown after the TCP timeout"
     );
+}
+
+#[tokio::test]
+async fn refresh_active_fast_path_handles_half_open_peers_and_tracks_peer_index() {
+    let network = format!("pubsub-wire-fastpath-{}", std::process::id());
+    register_sim_network(&network, SimNetwork::new(7379));
+    let mut config = Config::new();
+    config.node.identity = IdentityConfig {
+        nsec: Some(hex::encode([76; 32])),
+        persistent: false,
+    };
+    config.node.discovery.nostr.enabled = false;
+    config.transports.sim = TransportInstances::Single(SimTransportConfig {
+        network: Some(network.clone()),
+        addr: Some("fastpath-local".to_string()),
+        auto_connect: Some(false),
+        ..Default::default()
+    });
+    let endpoint = Arc::new(
+        Box::pin(
+            FipsEndpoint::builder()
+                .config(config)
+                .without_system_tun()
+                .bind(),
+        )
+        .await
+        .unwrap(),
+    );
+    let mut driver = WireTcpDriver::bind(endpoint.clone(), options(2), 77)
+        .await
+        .unwrap();
+    let peer_a =
+        PeerIdentity::from_npub(&Identity::from_secret_bytes(&[78; 32]).unwrap().npub()).unwrap();
+    let npub_a = peer_a.npub();
+    driver.select_peers(HashSet::from([npub_a.clone()])).await;
+    driver.connect_peer(&npub_a, 100).await.unwrap();
+
+    assert_eq!(driver.connections.len(), 1);
+    assert_eq!(driver.peer_connections.len(), 1);
+    assert!(driver.active.is_empty());
+    assert!(driver.has_peer_connection(&npub_a));
+    // Half-open SynSent connections must still hit the zero-alloc fast path.
+    assert!(driver.try_refresh_active_fast_path());
+    assert_eq!(driver.inbound.resolve_npub(&peer_a), npub_a);
+
+    driver.abort_peer(peer_a).await.unwrap();
+    assert!(driver.peer_connections.is_empty());
+    assert!(!driver.has_peer_connection(&npub_a));
+
+    drop(driver);
+    endpoint.shutdown().await.unwrap();
+    unregister_sim_network(&network);
 }
 
 pub(super) fn connection_count(driver: &WireTcpDriver) -> usize {
