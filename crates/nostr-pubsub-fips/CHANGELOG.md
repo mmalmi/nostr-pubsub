@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.10 - 2026-12-03
+
+- Optimize `WireTcpDriver` for high-peer seeds: zero-alloc active-peer fast path, `HashMap` peer/connection tables with O(1) peer index, targeted `pending_read_peers` polling, reused `write_scratch`, and bounded `npub_cache`.
+- Update to `nvpn-fips-core` `=0.4.126` and `nvpn-fips-tcp-endpoint` `=0.2.60`.
+- Keep `nostr-pubsub` (`0.1.24`), `nostr-pubsub-reconcile` (`0.1.4`), and `nostr-pubsub-social-graph` (`0.3.2`) caret-compatible with both `0.1.24`/`0.1.25` consumers.
+
 ## 0.6.9 - 2026-12-03
 
 - Harden FIPS pubsub stream, TCP wire, peer feed, and pending-want security boundaries.
