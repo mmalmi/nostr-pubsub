@@ -192,7 +192,7 @@ class Release:
         git = [self.git, "-c", "protocol.ext.allow=never", "-C", str(repo)]
         self.run("init", [self.git, "init", "--bare", "--", str(repo)], env=cold_env)
         self.run("fetch", [*git, "fetch", "--no-tags", "--no-write-fetch-head", "--", source["public_url"], ref + ":" + ref], env=cold_env)
-        require(self.run("revision", [*git, "rev-parse", "--verify", "--", ref + "^{commit}"], env=cold_env).strip() == self.plan["head"], "Cold fetch commit mismatch")
+        require(self.run("revision", [*git, "rev-parse", "--verify", "--end-of-options", ref + "^{commit}"], env=cold_env).strip() == self.plan["head"], "Cold fetch commit mismatch")
         require(self.run("shallow", [*git, "rev-parse", "--is-shallow-repository"], env=cold_env).strip() == "false", "Cold fetch is shallow")
         require(not (repo / "objects/info/alternates").exists(), "Unexpected git alternates")
         objects = self.run("objects", [*git, "rev-list", "--objects", "--missing=error", self.plan["head"], "--"], env=cold_env)
@@ -303,7 +303,7 @@ class Release:
         existing = self.run("local-tag", [self.git, "for-each-ref", "--format=%(objectname)", "--", tag_ref]).strip()
         if not existing:
             self.run("tag", [self.git, "tag", "-a", "-m", "Release " + self.plan["crate"] + " " + self.plan["version"], "--", tag, self.plan["head"]])
-        require(self.run("peel", [self.git, "rev-parse", "--verify", "--", tag_ref + "^{commit}"]).strip() == self.plan["head"], "Tag commit mismatch")
+        require(self.run("peel", [self.git, "rev-parse", "--verify", "--end-of-options", tag_ref + "^{commit}"]).strip() == self.plan["head"], "Tag commit mismatch")
         env = self.helper()
         refs = [tag_ref + ":" + tag_ref]
         if self.plan.get("push_master"):
@@ -311,7 +311,7 @@ class Release:
             refs.append("refs/heads/master:refs/heads/master")
         self.run("push", [self.git, "-c", "push.followTags=false", "push", "--", "origin", *refs], env=env)
         observed = self.refs(self.run("readback", [self.git, "ls-remote", "--", "origin", tag_ref, "refs/heads/master"], env=env))
-        require(observed.get(tag_ref) == self.run("tag-object", [self.git, "rev-parse", "--verify", "--", tag_ref]).strip(), "Remote tag mismatch")
+        require(observed.get(tag_ref) == self.run("tag-object", [self.git, "rev-parse", "--verify", "--end-of-options", tag_ref]).strip(), "Remote tag mismatch")
         if self.plan.get("push_master"):
             require(observed.get("refs/heads/master") == self.plan["head"], "Remote master mismatch")
         self.clean("after")
