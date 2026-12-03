@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.11 - 2026-12-04
+
+- Optimize high-peer FIPS pubsub paths:
+  - Track active/close-wait state and pending retries incrementally in `WireTcpDriver` (`try_refresh_touched_active`, `ServiceRetry::is_settled_connected`) so steady-state receives touch only affected peers instead of scanning all 500+ connections.
+  - Add bounded `identity_cache` and thread `source_npub` through frame dispatch (eliminating repeated `bech32` encode/decode per inbound frame).
+  - Short-circuit `ClientRole::Full` outbound validation (avoiding redundant Schnorr re-verification on outbound frames).
+  - Eliminate `fmt::format_inner`, per-peer `HashMap` allocations, and redundant `String` clones in `select_policy_peers` live-event fanout.
+  - Use O(1) `HashSet` lookup for `local_instance_npubs` in `connected_peer_links`.
+- Update to `nvpn-fips-core` `=0.4.127`, `nvpn-fips-tcp` `=0.2.7`, `nvpn-fips-tcp-endpoint` `=0.2.61`, and `nostr-pubsub-social-graph` `0.3.4` (with bounded pubkey parse caching).
+
 ## 0.6.10 - 2026-12-03
 
 - Optimize `WireTcpDriver` for high-peer seeds: zero-alloc active-peer fast path, `HashMap` peer/connection tables with O(1) peer index, targeted `pending_read_peers` polling, reused `write_scratch`, and bounded `npub_cache`.

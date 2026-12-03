@@ -228,6 +228,9 @@ impl FipsPubsubClient {
 
 impl ClientInner {
     pub(super) fn validate_outbound(&self, peer: &PeerIdentity, frame: &[u8]) -> Result<()> {
+        if matches!(self.role, ClientRole::Full) {
+            return Ok(());
+        }
         let message = self.codec.decode_frame(frame)?;
         let allowed = match (&self.role, &message) {
             (ClientRole::Full, _)

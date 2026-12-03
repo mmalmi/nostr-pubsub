@@ -2,7 +2,8 @@ use super::{
     Arc, AtomicU64, AtomicUsize, EventId, EventSource, Filter, FipsEndpoint,
     FipsPubsubClientOptions, FipsPubsubSubscription, FipsPubsubWireCodec, FipsPubsubWireMessage,
     HashMap, HashSet, Mutex, Ordering, PeerIdentity, PubsubError, PubsubPeerInterest,
-    PubsubPeerSubscriptionStore, PubsubPolicy, Result, SourceId, SubscriptionDeliveryStatus,
+    PubsubPeerSubscriptionStore, PubsubPolicy, Result, RwLock, SourceId,
+    SubscriptionDeliveryStatus,
     SubscriptionId, TransportCommand, VecDeque, VerifiedEvent, bounded_delivery_targets,
     event_payload_bytes, mpsc, no_connected_peers, now_ms, poisoned, storage_error,
 };
@@ -56,9 +57,29 @@ pub(super) struct ClientInner {
     pub(super) provider_behavior: Mutex<ProviderBehavior>,
     pub(super) pending_wants: Mutex<PendingWants>,
     pub(super) feeds: Mutex<crate::client_feeds::FeedState>,
+    pub(super) identity_cache: RwLock<HashMap<String, PeerIdentity>>,
 }
 
 impl ClientInner {
+    pub(super) fn resolve_peer_identity(
+        &self,
+        npub: &str,
+    ) -> std::result::Result<PeerIdentity, fips_core::IdentityError> {
+        if let Ok(cache) = self.identity_cache.read()
+            && let Some(identity) = cache.get(npub).copied()
+        {
+            return Ok(identity);
+        }
+        let identity = PeerIdentity::from_npub(npub)?;
+        if let Ok(mut cache) = self.identity_cache.write() {
+            if cache.len() >= 4096 && !cache.contains_key(npub) {
+                cache.clear();
+            }
+            cache.insert(npub.to_owned(), identity);
+        }
+        Ok(identity)
+    }
+
     pub(super) fn admit(&self) -> Result<std::sync::MutexGuard<'_, bool>> {
         let open = self
             .admission
@@ -77,7 +98,7 @@ impl ClientInner {
             .await?
             .into_iter()
             .map(|peer| {
-                let identity = PeerIdentity::from_npub(&peer.npub).map_err(|error| {
+                let identity = self.resolve_peer_identity(&peer.npub).map_err(|error| {
                     PubsubError::Validation(format!(
                         "invalid authenticated FIPS peer {}: {error}",
                         peer.npub
@@ -193,7 +214,19 @@ impl ClientInner {
             .map_err(|error| storage_error("queue TCP/FIPS Nostr pubsub frame", error))
     }
 
+    #[cfg(test)]
     pub(super) async fn handle_frame(&self, source_peer: PeerIdentity, frame: &[u8]) {
+        let source_npub = source_peer.npub();
+        self.handle_frame_with_npub(source_peer, &source_npub, frame)
+            .await;
+    }
+
+    pub(super) async fn handle_frame_with_npub(
+        &self,
+        source_peer: PeerIdentity,
+        source_npub: &str,
+        frame: &[u8],
+    ) {
         if crate::feed::FeedSyncFrame::is_feed_sync(frame) {
             self.handle_feed_sync(source_peer, frame);
             return;
@@ -203,15 +236,14 @@ impl ClientInner {
             return;
         };
 
-        let source_npub = source_peer.npub();
-        let source_id = SourceId::new(source_npub.clone());
+        let source_id = SourceId::new(source_npub);
         match message {
             FipsPubsubWireMessage::Ok {
                 event_id,
                 accepted,
                 message,
             } => {
-                self.handle_publication_receipt(&source_npub, event_id, accepted, &message);
+                self.handle_publication_receipt(source_npub, event_id, accepted, &message);
             }
             FipsPubsubWireMessage::Req {
                 subscription_id,
@@ -230,11 +262,11 @@ impl ClientInner {
             } => {
                 // A feed answer names the request id this client sent the peer.
                 let subscription_id = subscription_id.map(|id| {
-                    self.local_feed_ids(&source_npub, vec![id.clone()])
+                    self.local_feed_ids(source_npub, vec![id.clone()])
                         .pop()
                         .unwrap_or(id)
                 });
-                self.handle_received_event(source_peer, subscription_id, event)
+                self.handle_received_event_with_npub(source_peer, source_npub, subscription_id, event)
                     .await;
             }
             FipsPubsubWireMessage::Inv {
@@ -246,9 +278,9 @@ impl ClientInner {
             } => {
                 self.handle_inv(
                     source_peer,
-                    &source_npub,
+                    source_npub,
                     InventoryAdvertisement {
-                        subscription_ids: self.local_feed_ids(&source_npub, subscription_ids),
+                        subscription_ids: self.local_feed_ids(source_npub, subscription_ids),
                         event_id,
                         event_kind,
                         payload_bytes,
@@ -573,7 +605,7 @@ impl ClientInner {
         }
         let mut sent = 0;
         for (npub, subscription_ids) in targets {
-            let Ok(peer) = PeerIdentity::from_npub(&npub) else {
+            let Ok(peer) = self.resolve_peer_identity(&npub) else {
                 continue;
             };
             let subscription_ids = self.feed_inventory_ids(&npub, subscription_ids, event);
@@ -755,14 +787,14 @@ impl ClientInner {
         self.expired_wants
             .fetch_add(due.expired_event_count as u64, Ordering::Relaxed);
         for provider in due.expired_providers {
-            if let Ok(peer) = PeerIdentity::from_npub(&provider.peer_npub) {
+            if let Ok(peer) = self.resolve_peer_identity(&provider.peer_npub) {
                 self.record_provider_violation(peer, ProviderViolation::UnansweredInventory);
             }
         }
         due.retries
             .into_iter()
             .filter_map(|(event_id, provider)| {
-                let peer = PeerIdentity::from_npub(&provider.peer_npub).ok()?;
+                let peer = self.resolve_peer_identity(&provider.peer_npub).ok()?;
                 let event_id = EventId::from_hex(&event_id).ok()?;
                 let frame = self
                     .codec
@@ -832,7 +864,7 @@ impl ClientInner {
 
     pub(super) fn send_close(&self, key: &str, active: &ActiveSubscription) {
         for npub in &active.peers {
-            let Ok(peer) = PeerIdentity::from_npub(npub) else {
+            let Ok(peer) = self.resolve_peer_identity(npub) else {
                 continue;
             };
             let id = Self::close_ids(active, key, npub);

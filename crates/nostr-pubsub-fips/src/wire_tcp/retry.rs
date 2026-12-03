@@ -45,6 +45,13 @@ impl ServiceRetry {
         self.retry_scheduled = false;
     }
 
+    pub(super) fn is_settled_connected(&self, now: Instant) -> bool {
+        !self.retry_scheduled
+            && self.failures == 0
+            && self.connected_since.is_some()
+            && self.next_attempt_at.is_none_or(|due| due <= now)
+    }
+
     pub(super) fn in_flight(&mut self) {
         self.retry_scheduled = false;
     }

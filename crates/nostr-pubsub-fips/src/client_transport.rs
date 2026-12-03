@@ -126,7 +126,7 @@ pub(super) async fn finish_ready_turn(
         };
         match command {
             TransportCommand::Send { peer, frame } => {
-                let peer_npub = peer.npub();
+                let peer_npub = driver.resolve_npub(&peer).to_owned();
                 if inner.peer_is_in_cooldown(&peer_npub, now_ms()) {
                     continue;
                 }
@@ -272,13 +272,13 @@ pub(super) async fn process_wire_report(
         .store(report.connected_peers, Ordering::Relaxed);
     let mut disconnected = HashSet::new();
     for peer in report.disconnected {
-        let peer_npub = peer.npub();
+        let peer_npub = driver.resolve_npub(&peer).to_owned();
         forget_peer_state(inner, &peer_npub);
         disconnected.insert(peer_npub);
     }
     let mut cooled_peers = HashSet::new();
     for peer in report.newly_connected {
-        let peer_npub = peer.npub();
+        let peer_npub = driver.resolve_npub(&peer).to_owned();
         if disconnected.contains(&peer_npub) {
             continue;
         }
@@ -296,7 +296,7 @@ pub(super) async fn process_wire_report(
         }
     }
     for (peer, frame) in report.frames {
-        let peer_npub = peer.npub();
+        let peer_npub = driver.resolve_npub(&peer).to_owned();
         if disconnected.contains(&peer_npub) {
             continue;
         }
@@ -307,7 +307,7 @@ pub(super) async fn process_wire_report(
             }
             continue;
         }
-        inner.handle_frame(peer, &frame).await;
+        inner.handle_frame_with_npub(peer, &peer_npub, &frame).await;
     }
     for (peer, frame) in inner.retry_pending_frames(now_ms()) {
         if inner.validate_outbound(&peer, &frame).is_ok() && driver.queue_frame(peer, &frame).is_ok()

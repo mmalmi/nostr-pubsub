@@ -1,6 +1,6 @@
 use super::{
-    ConnectedPeerLink, DefaultHasher, EventId, Hash, HashMap, Hasher, PeerIdentity, Result,
-    invalid_option, poisoned, storage_error,
+    ConnectedPeerLink, DefaultHasher, EventId, Hash, Hasher, PeerIdentity, Result, invalid_option,
+    poisoned, storage_error,
 };
 use crate::client_inner::ClientInner;
 use crate::{FIPS_NOSTR_PUBSUB_CAPABILITY, FIPS_NOSTR_PUBSUB_SERVICE_PORT};
@@ -21,6 +21,19 @@ impl PeerLinkEpoch {
     }
 }
 
+fn format_live_order_key(hash: u64, id: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut prefix = [0u8; 17];
+    for (i, slot) in prefix[..16].iter_mut().enumerate() {
+        *slot = HEX[((hash >> (60 - i * 4)) & 0xf) as usize];
+    }
+    prefix[16] = b':';
+    let mut out = String::with_capacity(17 + id.len());
+    out.push_str(std::str::from_utf8(&prefix).expect("valid ASCII hex prefix"));
+    out.push_str(id);
+    out
+}
+
 pub(super) fn select_policy_peers(
     policy: &dyn MeshPeerPolicy,
     ids: impl IntoIterator<Item = String>,
@@ -28,23 +41,25 @@ pub(super) fn select_policy_peers(
     unknown_reserve: usize,
     live_event: Option<(&EventId, &str)>,
 ) -> Result<Vec<String>> {
+    let base_hasher = live_event.map(|(event_id, local_npub)| {
+        let mut hasher = DefaultHasher::new();
+        event_id.hash(&mut hasher);
+        local_npub.hash(&mut hasher);
+        hasher
+    });
     let mut candidates = Vec::new();
-    let mut authenticated_ids = HashMap::new();
     for id in ids {
         if let Some(mut candidate) = policy.select_mesh_peer(&id)? {
             // A policy scores an authenticated identity; it cannot replace it.
-            candidate.id = id;
-            if let Some((event_id, local_npub)) = live_event {
+            if let Some(base) = base_hasher.as_ref() {
                 // Change only the core selector's identity tie-breaker. Its
                 // quality ranking and unknown-peer reserve remain canonical.
                 // Local identity avoids correlated forwarding at every node.
-                let mut hasher = DefaultHasher::new();
-                event_id.hash(&mut hasher);
-                local_npub.hash(&mut hasher);
-                candidate.id.hash(&mut hasher);
-                let order_key = format!("{:016x}:{}", hasher.finish(), candidate.id);
-                authenticated_ids.insert(order_key.clone(), candidate.id);
-                candidate.id = order_key;
+                let mut hasher = base.clone();
+                id.hash(&mut hasher);
+                candidate.id = format_live_order_key(hasher.finish(), &id);
+            } else {
+                candidate.id = id;
             }
             candidates.push(candidate);
         }
@@ -52,11 +67,9 @@ pub(super) fn select_policy_peers(
     Ok(
         select_mesh_peers(&candidates, None, capacity, unknown_reserve)
             .into_iter()
-            .map(|peer| match live_event {
+            .map(|mut peer| match live_event {
                 None => peer.id,
-                Some(_) => authenticated_ids
-                    .remove(&peer.id)
-                    .expect("selected live peer retains its authenticated identity"),
+                Some(_) => peer.id.split_off(17),
             })
             .collect(),
     )
@@ -182,6 +195,7 @@ impl ClientInner {
         } else {
             Vec::new()
         };
+        let local_instance_npubs: std::collections::HashSet<&str> = local_instances.iter().map(|advert| advert.npub.as_str()).collect();
         let mut direct = snapshot
             .into_iter()
             .filter(|peer| {
@@ -197,7 +211,7 @@ impl ClientInner {
                     && routed.binary_search(&peer.npub).is_err()
                     // A known local provider must keep advertising this service.
                     // Do not undo a withdrawal by falling back to its direct link.
-                    && (!local_instances.iter().any(|advert| advert.npub == peer.npub)
+                    && (!local_instance_npubs.contains(peer.npub.as_str())
                         || (!unrestricted && local_services.contains_key(peer.npub.as_str())))
             })
             .map(|peer| ConnectedPeerLink {

@@ -1,6 +1,6 @@
 //! Nostr pubsub policy adapter for `nostr-social-graph`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, RwLock};
 
 use async_trait::async_trait;
@@ -69,6 +69,7 @@ pub struct SocialGraphPolicy<B> {
     graph: Arc<RwLock<B>>,
     config: SocialGraphPolicyConfig,
     service_reputation: Option<Arc<dyn ServiceReputation>>,
+    parsed_pubkeys: Arc<RwLock<HashMap<String, Option<String>>>>,
 }
 
 impl<B> SocialGraphPolicy<B> {
@@ -81,6 +82,38 @@ impl<B> SocialGraphPolicy<B> {
             graph,
             config,
             service_reputation: None,
+            parsed_pubkeys: Arc::new(RwLock::new(HashMap::new())),
+        }
+    }
+
+    fn parse_pubkey_cached(&self, value: &str) -> Option<String> {
+        if let Ok(cache) = self.parsed_pubkeys.read()
+            && let Some(parsed) = cache.get(value)
+        {
+            return parsed.clone();
+        }
+        let parsed = parse_pubkey(value);
+        if let Ok(mut cache) = self.parsed_pubkeys.write() {
+            if cache.len() >= 4096 && !cache.contains_key(value) {
+                cache.clear();
+            }
+            cache.insert(value.to_owned(), parsed.clone());
+        }
+        parsed
+    }
+
+    fn author_pubkey_for_source_policy(&self, context: &SourcePolicyContext<'_>) -> Option<String> {
+        if let Some(author_pubkey) = context.author_pubkey {
+            return self
+                .parse_pubkey_cached(author_pubkey)
+                .or_else(|| Some(author_pubkey.to_owned()));
+        }
+
+        match context.candidate.source.kind {
+            EventSourceKind::Peer | EventSourceKind::FipsEndpoint => {
+                self.parse_pubkey_cached(&context.candidate.source.id.0)
+            }
+            EventSourceKind::LocalIndex | EventSourceKind::Relay => None,
         }
     }
 
@@ -231,7 +264,7 @@ where
         {
             self.decision_and_graph_membership_for_author(peer_id)?
         } else {
-            match parse_pubkey(peer_id) {
+            match self.parse_pubkey_cached(peer_id) {
                 Some(author_pubkey) => self.decision_and_graph_membership_for_author(&author_pubkey)?,
                 None => (self.decision_for_missing_author(), false),
             }
@@ -272,7 +305,7 @@ where
     }
 
     async fn check_source(&self, context: SourcePolicyContext<'_>) -> Result<PolicyDecision> {
-        let graph_decision = match author_pubkey_for_source_policy(&context) {
+        let graph_decision = match self.author_pubkey_for_source_policy(&context) {
             Some(author_pubkey) => self.decision_for_author(&author_pubkey),
             None => Ok(self.decision_for_missing_author()),
         }?;
@@ -433,19 +466,6 @@ fn decision_reason(decision: &PolicyDecision) -> Option<&str> {
     match decision {
         PolicyDecision::Throttle { reason, .. } | PolicyDecision::Drop { reason } => Some(reason),
         PolicyDecision::Allow { .. } => None,
-    }
-}
-
-fn author_pubkey_for_source_policy(context: &SourcePolicyContext<'_>) -> Option<String> {
-    if let Some(author_pubkey) = context.author_pubkey {
-        return parse_pubkey(author_pubkey).or_else(|| Some(author_pubkey.to_owned()));
-    }
-
-    match context.candidate.source.kind {
-        EventSourceKind::Peer | EventSourceKind::FipsEndpoint => {
-            parse_pubkey(&context.candidate.source.id.0)
-        }
-        EventSourceKind::LocalIndex | EventSourceKind::Relay => None,
     }
 }
 

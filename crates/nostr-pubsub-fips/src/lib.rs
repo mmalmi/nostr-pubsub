@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
@@ -908,6 +908,7 @@ fn build_client_inner(
         )),
         provider_behavior: Mutex::new(provider_behavior::ProviderBehavior::default()),
         pending_wants: Mutex::new(pending_wants),
+        identity_cache: RwLock::new(HashMap::new()),
     });
     Ok((inner, transport_rx, replay_rx))
 }

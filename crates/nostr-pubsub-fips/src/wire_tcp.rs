@@ -56,6 +56,9 @@ pub(crate) struct WireTcpDriver {
     queues: HashMap<String, PeerQueue>,
     inputs: HashMap<String, RecordDecoder>,
     pending_read_peers: HashSet<String>,
+    pending_active_retries: HashSet<String>,
+    active_state_synced: bool,
+    synced_active_len: usize,
     has_close_wait: bool,
     write_scratch: Vec<u8>,
     // Bounded application IO can leave ready bytes after a received batch.
@@ -122,6 +125,9 @@ impl WireTcpDriver {
             queues: HashMap::new(),
             inputs: HashMap::new(),
             pending_read_peers: HashSet::new(),
+            pending_active_retries: HashSet::new(),
+            active_state_synced: false,
+            synced_active_len: 0,
             has_close_wait: false,
             write_scratch: Vec::new(),
             continue_ready: false,
@@ -130,7 +136,13 @@ impl WireTcpDriver {
         })
     }
 
-    fn track_connection(&mut self, id: ConnectionId, peer: String, direction: Direction) {
+    fn track_connection(
+        &mut self,
+        id: ConnectionId,
+        peer: String,
+        identity: PeerIdentity,
+        direction: Direction,
+    ) {
         if self.connections.contains_key(&id) {
             return;
         }
@@ -138,8 +150,21 @@ impl WireTcpDriver {
             .entry(peer.clone())
             .or_default()
             .push(id);
-        self.connections
-            .insert(id, TrackedConnection { peer, direction });
+        self.connections.insert(
+            id,
+            TrackedConnection {
+                peer,
+                identity,
+                direction,
+                is_active: false,
+                is_close_wait: false,
+            },
+        );
+        self.active_state_synced = false;
+    }
+
+    pub(crate) fn resolve_npub(&mut self, peer: &PeerIdentity) -> &str {
+        self.inbound.resolve_npub(peer)
     }
 
     fn untrack_connection(&mut self, id: ConnectionId) {
@@ -192,8 +217,15 @@ impl WireTcpDriver {
             .cloned()
             .collect::<Vec<_>>();
         self.selected_peers.retain(|peer, _| peers.contains(peer));
+        self.pending_active_retries
+            .retain(|peer| peers.contains(peer));
         for peer in peers {
-            self.selected_peers.entry(peer).or_default();
+            if !self.selected_peers.contains_key(&peer) {
+                if self.active.contains_key(&peer) {
+                    self.pending_active_retries.insert(peer.clone());
+                }
+                self.selected_peers.insert(peer, ServiceRetry::default());
+            }
         }
         for peer in removed {
             if let Ok(identity) = PeerIdentity::from_npub(&peer) {
@@ -215,10 +247,19 @@ impl WireTcpDriver {
                 .get(peer_npub)
                 .is_some_and(|id| self.tcp.state(*id) == Some(State::Established));
             if let Some(retry) = self.selected_peers.get_mut(peer_npub) {
+                let now = Instant::now();
                 if established {
-                    retry.connected(Instant::now());
+                    retry.connected(now);
+                    if retry.is_settled_connected(now) {
+                        self.pending_active_retries.remove(peer_npub);
+                    } else {
+                        self.pending_active_retries.insert(peer_npub.to_owned());
+                    }
                 } else {
                     retry.in_flight();
+                    if self.active.contains_key(peer_npub) {
+                        self.pending_active_retries.insert(peer_npub.to_owned());
+                    }
                 }
             }
             return Ok(());
@@ -254,13 +295,16 @@ impl WireTcpDriver {
                 return Err(storage_error("connect TCP/FIPS Nostr pubsub peer", error));
             }
         };
-        self.track_connection(id, peer_npub.to_owned(), Direction::Outbound);
+        self.track_connection(id, peer_npub.to_owned(), peer, Direction::Outbound);
         Ok(())
     }
 
     fn note_service_failure(&mut self, peer: &str) {
         if let Some(retry) = self.selected_peers.get_mut(peer) {
             retry.failed(Instant::now());
+            if self.active.contains_key(peer) {
+                self.pending_active_retries.insert(peer.to_owned());
+            }
         }
     }
 
@@ -346,6 +390,7 @@ impl WireTcpDriver {
         let inbound = &mut self.inbound;
         let pending_read_peers = &mut self.pending_read_peers;
         let options = &self.options;
+        let mut touched_peers = Vec::new();
         let received = self
             .tcp
             .receive_report_filtered_datagrams_with_clock(crate::now_ms, |peer, bytes| {
@@ -360,12 +405,17 @@ impl WireTcpDriver {
                         if !pending_read_peers.contains(admitted_npub) {
                             pending_read_peers.insert(admitted_npub.to_owned());
                         }
+                        if !touched_peers.iter().any(|existing| existing == admitted_npub) {
+                            touched_peers.push(admitted_npub.to_owned());
+                        }
                     },
                 )
             })
             .await
             .map_err(|error| storage_error("receive TCP/FIPS Nostr pubsub batch", error))?;
-        let mut report = self.drive_ready_with_reads(crate::now_ms(), false).await?;
+        let mut report = self
+            .drive_ready_with_reads(crate::now_ms(), false, Some(&touched_peers))
+            .await?;
         report.tcp_datagrams = received.datagrams;
         report.rejected_tcp_datagrams = received.rejected();
         Ok(report)
@@ -376,7 +426,7 @@ impl WireTcpDriver {
             .poll(now_ms)
             .await
             .map_err(|error| storage_error("poll TCP/FIPS Nostr pubsub transport", error))?;
-        self.drive_ready_with_reads(now_ms, false).await
+        self.drive_ready_with_reads(now_ms, false, None).await
     }
 
     pub async fn abort_peer(&mut self, peer: PeerIdentity) -> Result<()> {
@@ -396,6 +446,8 @@ impl WireTcpDriver {
         self.active.remove(peer_npub);
         self.inputs.remove(peer_npub);
         self.pending_read_peers.remove(peer_npub);
+        self.pending_active_retries.remove(peer_npub);
+        self.active_state_synced = false;
         if had_connection {
             self.note_service_failure(peer_npub);
         }
@@ -444,17 +496,19 @@ impl WireTcpDriver {
 
     #[cfg(test)]
     async fn drive_ready(&mut self, now_ms: u64) -> Result<WireTcpReport> {
-        self.drive_ready_with_reads(now_ms, true).await
+        self.drive_ready_with_reads(now_ms, true, None).await
     }
 
     async fn drive_ready_with_reads(
         &mut self,
         now_ms: u64,
         scan_all_active_reads: bool,
+        touched_peers: Option<&[String]>,
     ) -> Result<WireTcpReport> {
         self.continue_ready = false;
         self.accept_connections().await?;
-        let (mut newly_connected, mut removed_peers) = self.refresh_active().await?;
+        let (mut newly_connected, mut removed_peers) =
+            self.refresh_active_scoped(touched_peers).await?;
         let (frames, rejected_frames, aborted_peers) = self
             .read_active_scoped(now_ms, scan_all_active_reads)
             .await?;
@@ -462,25 +516,32 @@ impl WireTcpDriver {
         let written_bytes = self.flush_queues(now_ms, 0).await?;
         let closed_any = self.finish_remote_closes(now_ms).await?;
         if closed_any || rejected_frames > 0 {
-            let (more_connected, more_removed) = self.refresh_active().await?;
+            self.active_state_synced = false;
+            let (more_connected, more_removed) = self.refresh_active_scoped(None).await?;
             newly_connected.extend(more_connected);
             removed_peers.extend(more_removed);
         }
         if newly_connected.len() > 1 {
-            newly_connected.sort_unstable_by_key(PeerIdentity::npub);
-            newly_connected.dedup_by_key(|peer| peer.npub());
+            newly_connected.sort_unstable_by_key(|peer| peer.pubkey().serialize());
+            newly_connected.dedup_by_key(|peer| peer.pubkey());
         }
         let mut disconnected = Vec::new();
         if !self.inbound.is_empty() && (!removed_peers.is_empty() || !newly_connected.is_empty()) {
             let mut seen = HashSet::new();
-            for peer in removed_peers
+            let newly_connected_npubs = newly_connected
+                .iter()
+                .map(|peer| (self.inbound.resolve_npub(peer).to_owned(), Some(*peer)))
+                .collect::<Vec<_>>();
+            for (peer, known_identity) in removed_peers
                 .into_iter()
-                .chain(newly_connected.iter().map(PeerIdentity::npub))
+                .map(|peer| (peer, None))
+                .chain(newly_connected_npubs)
             {
                 if self.is_inbound(&peer)
                     && !self.active.contains_key(&peer)
                     && seen.insert(peer.clone())
-                    && let Ok(identity) = PeerIdentity::from_npub(&peer)
+                    && let Some(identity) =
+                        known_identity.or_else(|| PeerIdentity::from_npub(&peer).ok())
                 {
                     disconnected.push((peer, identity));
                 }
@@ -518,7 +579,7 @@ impl WireTcpDriver {
                 continue;
             }
             self.pending_read_peers.insert(peer.clone());
-            self.track_connection(id, peer, Direction::Inbound);
+            self.track_connection(id, peer, peer_identity, Direction::Inbound);
         }
         Ok(())
     }
@@ -545,30 +606,91 @@ impl WireTcpDriver {
         closed
     }
 
+    fn refresh_pending_active_retries(&mut self) {
+        if self.pending_active_retries.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let active = &self.active;
+        let selected_peers = &mut self.selected_peers;
+        let tcp = &self.tcp;
+        self.pending_active_retries.retain(|peer| {
+            let (Some(id), Some(retry)) = (active.get(peer), selected_peers.get_mut(peer)) else {
+                return false;
+            };
+            if tcp.state(*id) == Some(State::Established) {
+                retry.connected(now);
+                !retry.is_settled_connected(now)
+            } else {
+                retry.in_flight();
+                true
+            }
+        });
+    }
+
+    fn try_refresh_touched_active(&mut self, touched_peers: &[String]) -> bool {
+        if !self.active_state_synced || self.active.len() != self.synced_active_len {
+            return false;
+        }
+        for peer in touched_peers {
+            let Some(ids) = self.peer_connections.get(peer) else {
+                continue;
+            };
+            for id in ids {
+                let Some(connection) = self.connections.get(id) else {
+                    return false;
+                };
+                match self.tcp.state(*id) {
+                    Some(State::Established) => {
+                        if !connection.is_active || connection.is_close_wait {
+                            return false;
+                        }
+                    }
+                    Some(State::CloseWait) => {
+                        if !connection.is_active || !connection.is_close_wait {
+                            return false;
+                        }
+                    }
+                    Some(_) => {
+                        if connection.is_active {
+                            return false;
+                        }
+                    }
+                    None => return false,
+                }
+            }
+        }
+        self.refresh_pending_active_retries();
+        true
+    }
+
     fn try_refresh_active_fast_path(&mut self) -> bool {
         // Most TCP timer and receive turns keep the exact same active streams,
         // even when other peers have half-open or closing connections in flight.
         let mut active_matches = 0usize;
         let mut saw_close_wait = false;
-        for (id, connection) in &self.connections {
+        for (id, connection) in &mut self.connections {
             match self.tcp.state(*id) {
                 Some(State::Established) => {
-                    if self.active.get(&connection.peer) != Some(id) {
+                    if !connection.is_active {
                         return false;
                     }
+                    connection.is_close_wait = false;
                     active_matches += 1;
                 }
                 Some(State::CloseWait) => {
-                    if self.active.get(&connection.peer) != Some(id) {
+                    if !connection.is_active {
                         return false;
                     }
+                    connection.is_close_wait = true;
                     active_matches += 1;
                     saw_close_wait = true;
                 }
                 Some(_) => {
-                    if self.active.get(&connection.peer) == Some(id) {
+                    if connection.is_active {
                         return false;
                     }
+                    connection.is_close_wait = false;
                 }
                 None => return false,
             }
@@ -577,20 +699,21 @@ impl WireTcpDriver {
             return false;
         }
         self.has_close_wait = saw_close_wait;
-        let now = Instant::now();
-        for (peer, id) in &self.active {
-            if let Some(retry) = self.selected_peers.get_mut(peer) {
-                if self.tcp.state(*id) == Some(State::Established) {
-                    retry.connected(now);
-                } else {
-                    retry.in_flight();
-                }
-            }
-        }
+        self.active_state_synced = true;
+        self.synced_active_len = self.active.len();
+        self.refresh_pending_active_retries();
         true
     }
 
-    async fn refresh_active(&mut self) -> Result<(Vec<PeerIdentity>, Vec<String>)> {
+    async fn refresh_active_scoped(
+        &mut self,
+        touched_peers: Option<&[String]>,
+    ) -> Result<(Vec<PeerIdentity>, Vec<String>)> {
+        if let Some(touched_peers) = touched_peers
+            && self.try_refresh_touched_active(touched_peers)
+        {
+            return Ok((Vec::new(), Vec::new()));
+        }
         if self.try_refresh_active_fast_path() {
             return Ok((Vec::new(), Vec::new()));
         }
@@ -616,6 +739,7 @@ impl WireTcpDriver {
         let mut next_active = HashMap::with_capacity(candidates.len());
         let mut extras = Vec::new();
         let mut next_has_close_wait = false;
+        let mut next_pending_retries = HashSet::new();
         for (peer, mut streams) in candidates {
             let selected = if streams.len() == 1 {
                 streams[0].0
@@ -636,8 +760,12 @@ impl WireTcpDriver {
             if let Some(retry) = self.selected_peers.get_mut(&peer) {
                 if state == Some(State::Established) {
                     retry.connected(now);
+                    if !retry.is_settled_connected(now) {
+                        next_pending_retries.insert(peer.clone());
+                    }
                 } else {
                     retry.in_flight();
+                    next_pending_retries.insert(peer.clone());
                 }
             } else if state == Some(State::Established) {
                 self.inbound.mark_established(&peer, now);
@@ -645,6 +773,7 @@ impl WireTcpDriver {
             next_active.insert(peer, selected);
         }
         self.has_close_wait = next_has_close_wait;
+        self.pending_active_retries = next_pending_retries;
         for id in extras {
             self.tcp
                 .abort(id)
@@ -652,16 +781,41 @@ impl WireTcpDriver {
                 .map_err(|error| storage_error("deduplicate TCP/FIPS pubsub stream", error))?;
             self.untrack_connection(id);
         }
+        Ok(self.apply_active_connections(next_active))
+    }
+
+    fn apply_active_connections(
+        &mut self,
+        next_active: HashMap<String, ConnectionId>,
+    ) -> (Vec<PeerIdentity>, Vec<String>) {
+        for connection in self.connections.values_mut() {
+            connection.is_active = false;
+            connection.is_close_wait = false;
+        }
+        for id in next_active.values() {
+            let is_close_wait = self.tcp.state(*id) == Some(State::CloseWait);
+            if let Some(connection) = self.connections.get_mut(id) {
+                connection.is_active = true;
+                connection.is_close_wait = is_close_wait;
+            }
+        }
+        self.active_state_synced = true;
+        self.synced_active_len = next_active.len();
         let mut changed = Vec::new();
         let mut removed = Vec::new();
         let mut newly_connected = Vec::new();
         for (peer, old_id) in &self.active {
             match next_active.get(peer) {
                 Some(new_id) if new_id == old_id => {}
-                Some(_) => {
+                Some(new_id) => {
                     changed.push(peer.clone());
                     self.pending_read_peers.insert(peer.clone());
-                    if let Ok(identity) = PeerIdentity::from_npub(peer) {
+                    if let Some(identity) = self
+                        .connections
+                        .get(new_id)
+                        .map(|connection| connection.identity)
+                        .or_else(|| PeerIdentity::from_npub(peer).ok())
+                    {
                         newly_connected.push(identity);
                     }
                 }
@@ -671,11 +825,16 @@ impl WireTcpDriver {
                 }
             }
         }
-        for peer in next_active.keys() {
+        for (peer, new_id) in &next_active {
             if !self.active.contains_key(peer) {
                 changed.push(peer.clone());
                 self.pending_read_peers.insert(peer.clone());
-                if let Ok(identity) = PeerIdentity::from_npub(peer) {
+                if let Some(identity) = self
+                    .connections
+                    .get(new_id)
+                    .map(|connection| connection.identity)
+                    .or_else(|| PeerIdentity::from_npub(peer).ok())
+                {
                     newly_connected.push(identity);
                 }
             }
@@ -687,7 +846,7 @@ impl WireTcpDriver {
                 queue.restart();
             }
         }
-        Ok((newly_connected, removed))
+        (newly_connected, removed)
     }
 
     #[cfg(test)]
@@ -990,7 +1149,10 @@ enum Direction {
 
 struct TrackedConnection {
     peer: String,
+    identity: PeerIdentity,
     direction: Direction,
+    is_active: bool,
+    is_close_wait: bool,
 }
 
 #[derive(Default)]

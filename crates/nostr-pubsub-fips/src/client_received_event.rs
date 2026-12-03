@@ -4,14 +4,14 @@ use super::{
 use crate::provider_behavior::ProviderViolation;
 
 impl ClientInner {
-    pub(super) async fn handle_received_event(
+    pub(super) async fn handle_received_event_with_npub(
         &self,
         source_peer: PeerIdentity,
+        source_npub: &str,
         subscription_id: Option<SubscriptionId>,
         event: VerifiedEvent,
     ) {
-        let source_npub = source_peer.npub();
-        let source_id = SourceId::new(source_npub.clone());
+        let source_id = SourceId::new(source_npub);
         self.event_frames_received.fetch_add(1, Ordering::Relaxed);
         if subscription_id.is_none() {
             if self.options.accept_anonymous_publications {
@@ -25,9 +25,9 @@ impl ClientInner {
             return;
         }
         let is_subscribed =
-            self.event_matches_subscription(&source_npub, subscription_id.as_ref(), &event);
+            self.event_matches_subscription(source_npub, subscription_id.as_ref(), &event);
         let fresh_id = if is_subscribed && subscription_id.is_some() {
-            self.fresh_response_subscription(&source_npub, &event)
+            self.fresh_response_subscription(source_npub, &event)
         } else {
             None
         };
@@ -36,7 +36,7 @@ impl ClientInner {
         let event_id = event.as_event().id.to_string();
         let observation = self.observed_full_events.lock().ok().map(|mut seen| {
             seen.observe_response(
-                &source_npub,
+                source_npub,
                 subscription_id.as_ref().map(SubscriptionId::as_str),
                 &subscription_key,
                 &event_id,
@@ -63,10 +63,10 @@ impl ClientInner {
         if !observation.first {
             return;
         }
-        let source = EventSource::fips_endpoint(&source_npub);
+        let source = EventSource::fips_endpoint(source_npub);
         if !self.event_is_admitted(&event, &source).await {
             return;
         }
-        self.handle_event(&source_npub, &source_id, response_id, &event);
+        self.handle_event(source_npub, &source_id, response_id, &event);
     }
 }
