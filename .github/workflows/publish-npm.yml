@@ -1,0 +1,391 @@
+name: Publish npm packages
+
+on:
+  push:
+    tags:
+      - 'nostr-pubsub-ts-v*'
+      - 'nostr-pubsub-reconcile-ts-v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish (e.g. nostr-pubsub-ts-v0.5.45 or nostr-pubsub-reconcile-ts-v0.1.3)'
+        required: false
+        type: string
+      dry_run:
+        description: 'Validate build, tests, and tarball without publishing to npm'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: npm-publishing
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      npm_config_ignore_scripts: 'true'
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      package_name: ${{ steps.resolve.outputs.package_name }}
+      package_dir: ${{ steps.resolve.outputs.package_dir }}
+      version: ${{ steps.resolve.outputs.version }}
+      dist_tag: ${{ steps.resolve.outputs.dist_tag }}
+      tarball_name: ${{ steps.pack.outputs.tarball_name }}
+      integrity: ${{ steps.pack.outputs.integrity }}
+    steps:
+      - name: Resolve and validate release tag
+        id: resolve
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            if [[ -n "$INPUT_TAG" ]]; then
+              target_tag="$INPUT_TAG"
+            elif [[ "$REF_TYPE" == "tag" ]]; then
+              target_tag="$REF_NAME"
+            else
+              echo "Specify the 'tag' input (e.g. nostr-pubsub-ts-v0.5.45 or nostr-pubsub-reconcile-ts-v0.1.3) or dispatch from a release tag." >&2
+              exit 1
+            fi
+          else
+            target_tag="$REF_NAME"
+          fi
+
+          if [[ "$target_tag" =~ ^nostr-pubsub-ts-v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$ ]]; then
+            package_name="nostr-pubsub"
+            package_dir="ts/packages/nostr-pubsub"
+            version="${BASH_REMATCH[1]}"
+          elif [[ "$target_tag" =~ ^nostr-pubsub-reconcile-ts-v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$ ]]; then
+            package_name="nostr-pubsub-reconcile"
+            package_dir="ts/packages/nostr-pubsub-reconcile"
+            version="${BASH_REMATCH[1]}"
+          else
+            echo "Unsupported release tag format: $target_tag" >&2
+            exit 1
+          fi
+
+          if [[ "$version" == *-* ]]; then
+            dist_tag="next"
+          else
+            dist_tag="latest"
+          fi
+
+          {
+            echo "tag=$target_tag"
+            echo "package_name=$package_name"
+            echo "package_dir=$package_dir"
+            echo "version=$version"
+            echo "dist_tag=$dist_tag"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Checkout release tag
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: refs/tags/${{ steps.resolve.outputs.tag }}
+          persist-credentials: false
+
+      - name: Install verified Node.js, npm, and pnpm
+        run: |
+          set -euo pipefail
+          [[ "$(uname -s)/$(uname -m)" == Linux/x86_64 ]]
+          root="${RUNNER_TEMP:?}/nostr-pubsub-ts-tools"
+          mkdir -p "$root/bin" "$root/downloads"
+          fetch() {
+            local name="$1" digest="$2" url="$3"
+            curl --fail --location --retry 2 --connect-timeout 10 --max-time 240 \
+              --output "$root/downloads/$name" "$url"
+            echo "$digest  $root/downloads/$name" | sha256sum --check --strict
+          }
+          fetch node.tar.xz 48cc0e21e048790e54c0cf5749c2725005313d652651c40b7a21feb9697aaf75 \
+            https://nodejs.org/dist/v24.22.2/node-v24.22.2-linux-x64.tar.xz
+          tar -xJf "$root/downloads/node.tar.xz" -C "$root"
+
+          fetch npm.tgz 5dbb86c71d07a1957f2e90734092dd6a58bdcd9ebc2d8d41ca1c6e6a21d364e1 \
+            https://registry.npmjs.org/npm/-/npm-12.0.2.tgz
+          mkdir -p "$root/npm"
+          tar -xzf "$root/downloads/npm.tgz" -C "$root/npm"
+          ln -s "$root/npm/package/bin/npm-cli.js" "$root/bin/npm"
+
+          fetch pnpm.tgz deafa7ec98a1218b6a047289b92fbe2395c1e22d3495bb711653013218ee15ee \
+            https://registry.npmjs.org/pnpm/-/pnpm-11.7.0.tgz
+          mkdir -p "$root/pnpm"
+          tar -xzf "$root/downloads/pnpm.tgz" -C "$root/pnpm"
+          ln -s "$root/pnpm/package/bin/pnpm.mjs" "$root/bin/pnpm"
+
+          export PATH="$root/bin:$root/node-v24.22.2-linux-x64/bin:$PATH"
+          printf '%s\n' "$root/node-v24.22.2-linux-x64/bin" "$root/bin" >> "$GITHUB_PATH"
+          test "$(node --version)" = v24.22.2
+          test "$(npm --version)" = 12.0.2
+          test "$(pnpm --version)" = 11.7.0
+
+      - name: Verify package manifest matches tag
+        env:
+          PACKAGE_NAME: ${{ steps.resolve.outputs.package_name }}
+          PACKAGE_DIR: ${{ steps.resolve.outputs.package_dir }}
+          EXPECTED_VERSION: ${{ steps.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          test "$(node --version)" = v24.22.2
+          test "$(npm --version)" = 12.0.2
+          test "$(pnpm --version)" = 11.7.0
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+
+          const manifest = JSON.parse(readFileSync(`${process.env.PACKAGE_DIR}/package.json`, 'utf8'));
+          assert.equal(manifest.name, process.env.PACKAGE_NAME);
+          assert.equal(manifest.version, process.env.EXPECTED_VERSION);
+          assert.equal(manifest.repository?.type, 'git');
+          assert.equal(manifest.repository?.url, 'git+https://github.com/mmalmi/nostr-pubsub.git');
+          assert.equal(manifest.repository?.directory, process.env.PACKAGE_DIR);
+          for (const field of ['dependencies', 'optionalDependencies']) {
+            for (const [dep, spec] of Object.entries(manifest[field] ?? {})) {
+              assert.ok(!/^(file|link|workspace):/.test(spec), `Disallowed local dependency ${dep}=${spec}`);
+            }
+          }
+          JS
+
+      - name: Install locked workspace dependencies
+        working-directory: ts
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Typecheck, build, and run TypeScript unit tests
+        working-directory: ts
+        env:
+          PACKAGE_NAME: ${{ steps.resolve.outputs.package_name }}
+        run: |
+          set -euo pipefail
+          pnpm --filter "$PACKAGE_NAME" check
+          pnpm --filter "$PACKAGE_NAME" build
+          if [[ "$PACKAGE_NAME" == "nostr-pubsub" ]]; then
+            pnpm --filter nostr-pubsub exec vitest run \
+              --maxWorkers=1 \
+              --testTimeout=60000 \
+              --exclude '**/fips-feed-sync-rust-interop.test.ts' \
+              --exclude '**/fips-invwant-rust-interop.test.ts' \
+              -t '^(?!.*through a Rust process)'
+          else
+            pnpm --filter nostr-pubsub-reconcile exec vitest run \
+              --maxWorkers=1 \
+              --testTimeout=60000 \
+              -t '^(?!native and TypeScript Negentropy peers)'
+          fi
+
+      - name: Pack and verify npm archive
+        id: pack
+        env:
+          PACKAGE_NAME: ${{ steps.resolve.outputs.package_name }}
+          PACKAGE_DIR: ${{ steps.resolve.outputs.package_dir }}
+          EXPECTED_VERSION: ${{ steps.resolve.outputs.version }}
+          DIST_TAG: ${{ steps.resolve.outputs.dist_tag }}
+        run: |
+          set -euo pipefail
+          out="${RUNNER_TEMP:?}/npm-package"
+          rm -rf "$out"
+          mkdir -p "$out"
+          (cd "$PACKAGE_DIR" && npm pack --ignore-scripts --pack-destination "$out")
+
+          tarball_name="${PACKAGE_NAME}-${EXPECTED_VERSION}.tgz"
+          tarball="$out/$tarball_name"
+          test -f "$tarball"
+
+          tar -tzf "$tarball" > "$out/contents.txt"
+          grep -qx 'package/package.json' "$out/contents.txt"
+          grep -qx 'package/dist/index.js' "$out/contents.txt"
+          grep -qx 'package/dist/index.d.ts' "$out/contents.txt"
+          grep -qx 'package/LICENSE' "$out/contents.txt"
+          grep -qx 'package/README.md' "$out/contents.txt"
+          rm -f "$out/contents.txt"
+
+          tar -xOf "$tarball" package/package.json > "$RUNNER_TEMP/packed-package.json"
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+
+          const packed = JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/packed-package.json`, 'utf8'));
+          assert.equal(packed.name, process.env.PACKAGE_NAME);
+          assert.equal(packed.version, process.env.EXPECTED_VERSION);
+          assert.equal(packed.repository?.url, 'git+https://github.com/mmalmi/nostr-pubsub.git');
+          assert.equal(packed.repository?.directory, process.env.PACKAGE_DIR);
+          JS
+
+          integrity="sha512-$(openssl dgst -sha512 -binary "$tarball" | openssl base64 -A)"
+          npm publish "$tarball" \
+            --dry-run \
+            --ignore-scripts \
+            --access public \
+            --registry https://registry.npmjs.org \
+            --tag "$DIST_TAG"
+
+          {
+            echo "tarball_name=$tarball_name"
+            echo "integrity=$integrity"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload verified npm archive
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: npm-package
+          path: ${{ runner.temp }}/npm-package/
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    needs: verify
+    if: ${{ github.repository == 'mmalmi/nostr-pubsub' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Install verified Node.js and npm
+        run: |
+          set -euo pipefail
+          [[ "$(uname -s)/$(uname -m)" == Linux/x86_64 ]]
+          root="${RUNNER_TEMP:?}/nostr-pubsub-ts-tools"
+          mkdir -p "$root/bin" "$root/downloads"
+          fetch() {
+            local name="$1" digest="$2" url="$3"
+            curl --fail --location --retry 2 --connect-timeout 10 --max-time 240 \
+              --output "$root/downloads/$name" "$url"
+            echo "$digest  $root/downloads/$name" | sha256sum --check --strict
+          }
+          fetch node.tar.xz 48cc0e21e048790e54c0cf5749c2725005313d652651c40b7a21feb9697aaf75 \
+            https://nodejs.org/dist/v24.22.2/node-v24.22.2-linux-x64.tar.xz
+          tar -xJf "$root/downloads/node.tar.xz" -C "$root"
+
+          fetch npm.tgz 5dbb86c71d07a1957f2e90734092dd6a58bdcd9ebc2d8d41ca1c6e6a21d364e1 \
+            https://registry.npmjs.org/npm/-/npm-12.0.2.tgz
+          mkdir -p "$root/npm"
+          tar -xzf "$root/downloads/npm.tgz" -C "$root/npm"
+          ln -s "$root/npm/package/bin/npm-cli.js" "$root/bin/npm"
+
+          export PATH="$root/bin:$root/node-v24.22.2-linux-x64/bin:$PATH"
+          printf '%s\n' "$root/node-v24.22.2-linux-x64/bin" "$root/bin" >> "$GITHUB_PATH"
+          test "$(node --version)" = v24.22.2
+          test "$(npm --version)" = 12.0.2
+
+      - name: Download verified npm archive
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: npm-package
+          path: ${{ runner.temp }}/npm-package
+
+      - name: Verify downloaded archive integrity
+        env:
+          PACKAGE_NAME: ${{ needs.verify.outputs.package_name }}
+          EXPECTED_VERSION: ${{ needs.verify.outputs.version }}
+          TARBALL_NAME: ${{ needs.verify.outputs.tarball_name }}
+          EXPECTED_INTEGRITY: ${{ needs.verify.outputs.integrity }}
+        run: |
+          set -euo pipefail
+          test "$(node --version)" = v24.22.2
+          test "$(npm --version)" = 12.0.2
+          tarball="${RUNNER_TEMP:?}/npm-package/$TARBALL_NAME"
+          test -f "$tarball"
+          actual="sha512-$(openssl dgst -sha512 -binary "$tarball" | openssl base64 -A)"
+          test "$actual" = "$EXPECTED_INTEGRITY"
+          tar -xOf "$tarball" package/package.json > "$RUNNER_TEMP/packed-package.json"
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+
+          const packed = JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/packed-package.json`, 'utf8'));
+          assert.equal(packed.name, process.env.PACKAGE_NAME);
+          assert.equal(packed.version, process.env.EXPECTED_VERSION);
+          assert.equal(packed.repository?.url, 'git+https://github.com/mmalmi/nostr-pubsub.git');
+          JS
+
+      - name: Check whether version is already published
+        id: existing
+        env:
+          PACKAGE_NAME: ${{ needs.verify.outputs.package_name }}
+          EXPECTED_VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'JS'
+          import { appendFileSync } from 'node:fs';
+
+          const name = process.env.PACKAGE_NAME;
+          const version = process.env.EXPECTED_VERSION;
+          const response = await fetch(
+            `https://registry.npmjs.org/${encodeURIComponent(name)}/${encodeURIComponent(version)}`,
+            { signal: AbortSignal.timeout(30_000) },
+          );
+          if (response.status === 404) {
+            appendFileSync(process.env.GITHUB_OUTPUT, 'published=false\n');
+            console.log(`Not yet published: ${name}@${version}`);
+          } else if (response.ok) {
+            const manifest = await response.json();
+            if (manifest.name !== name || manifest.version !== version) {
+              throw new Error(`Unexpected registry response for ${name}@${version}`);
+            }
+            appendFileSync(process.env.GITHUB_OUTPUT, 'published=true\n');
+            console.log(`Already published: ${name}@${version}; skipping npm publish.`);
+          } else {
+            throw new Error(`Registry lookup for ${name}@${version}: HTTP ${response.status}`);
+          }
+          JS
+
+      - name: Publish verified archive using npm Trusted Publishing (OIDC)
+        if: steps.existing.outputs.published != 'true'
+        env:
+          # npm reports the OIDC exchange failure reason only at verbose level.
+          NPM_CONFIG_LOGLEVEL: verbose
+          TARBALL_NAME: ${{ needs.verify.outputs.tarball_name }}
+          DIST_TAG: ${{ needs.verify.outputs.dist_tag }}
+        run: |
+          set -euo pipefail
+          # OIDC authentication happens during publish; whoami cannot validate it.
+          npm publish "${RUNNER_TEMP:?}/npm-package/$TARBALL_NAME" \
+            --access public \
+            --provenance \
+            --ignore-scripts \
+            --registry https://registry.npmjs.org \
+            --tag "$DIST_TAG"
+
+      - name: Verify published package on npm registry
+        if: steps.existing.outputs.published != 'true'
+        env:
+          PACKAGE_NAME: ${{ needs.verify.outputs.package_name }}
+          EXPECTED_VERSION: ${{ needs.verify.outputs.version }}
+          EXPECTED_INTEGRITY: ${{ needs.verify.outputs.integrity }}
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { setTimeout } from 'node:timers/promises';
+
+          const name = process.env.PACKAGE_NAME;
+          const version = process.env.EXPECTED_VERSION;
+          const url = `https://registry.npmjs.org/${encodeURIComponent(name)}/${encodeURIComponent(version)}`;
+          for (let attempt = 0; attempt < 18; attempt += 1) {
+            const response = await fetch(url, { signal: AbortSignal.timeout(15_000) });
+            if (response.ok) {
+              const published = await response.json();
+              assert.equal(published.name, name);
+              assert.equal(published.version, version);
+              assert.equal(published.dist?.integrity, process.env.EXPECTED_INTEGRITY, 'Registry tarball integrity differs from verified archive');
+              console.log(`Verified ${name}@${version} on npm registry (${published.dist.integrity}).`);
+              process.exit(0);
+            }
+            assert.ok(response.status === 404 || response.status >= 500, `Registry returned HTTP ${response.status}`);
+            if (attempt < 17) {
+              console.log('Waiting for npm registry propagation...');
+              await setTimeout(10_000);
+            }
+          }
+          throw new Error(`npm registry did not expose ${name}@${version} within the verification window`);
+          JS
