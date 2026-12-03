@@ -36,4 +36,3 @@ export declare function createFrame(key: PubsubContentKey, payload: Uint8Array |
 export declare function inventoryFromFrame(frame: PubsubFrame): PubsubInventory;
 export declare function invWantMessageKey(message: InvWantMessage): PubsubContentKey;
 export declare function invWantMessageStreamId(message: InvWantMessage): string;
-//# sourceMappingURL=invwant.d.ts.map

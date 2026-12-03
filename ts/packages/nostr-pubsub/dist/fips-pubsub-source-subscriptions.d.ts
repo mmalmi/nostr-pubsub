@@ -20,4 +20,3 @@ export declare class FipsSourceSubscriptions {
     private deliver;
 }
 export {};
-//# sourceMappingURL=fips-pubsub-source-subscriptions.d.ts.map

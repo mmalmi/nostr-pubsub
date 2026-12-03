@@ -204,4 +204,3 @@ function requireU8(value, name) {
 function validation(message) {
     return PubsubError.validation(message);
 }
-//# sourceMappingURL=fips-invwant-stream.js.map

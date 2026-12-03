@@ -1,14 +1,16 @@
 import { withPublishRateLimit } from './relay-rate-limit.js';
-import { SimplePool } from 'nostr-tools';
+import { SimplePool } from 'nostr-tools/pool';
 import {
-  copyVerifiedNostrEvent,
-  PubsubError,
   verifyNostrEvent,
   type NostrEvent,
-  type NostrEventVerifier,
   type NostrFilter,
   type NostrVerifiedEvent,
 } from './types.js';
+import {
+  createSimplePoolNostrRelayVerificationBoundary,
+  isSimplePoolVerificationBoundary,
+  type SimplePoolNostrRelayVerificationBoundary,
+} from './relay-verification-boundary.js';
 import type {
   NostrRelaySubscription,
   NostrRelayTransport,
@@ -16,48 +18,13 @@ import type {
   NostrRelayTransportSubscribeOptions,
 } from './relay-event-source.js';
 
+export {
+  createSimplePoolNostrRelayVerificationBoundary,
+  type SimplePoolNostrRelayVerificationBoundary,
+};
+
 type RelayPool = Pick<SimplePool, 'publish' | 'subscribeMany'> & Partial<Pick<SimplePool, 'ensureRelay' | 'allowConnectingToRelay' | 'onRelayConnectionFailure' | 'onRelayConnectionSuccess' | 'trackRelays' | 'seenOn' | 'maxWaitForConnection'>>;
 type RelayPoolSubscription = ReturnType<RelayPool['subscribeMany']>;
-const verificationBoundaries = new WeakSet<SimplePoolNostrRelayVerificationBoundary>();
-
-export interface SimplePoolNostrRelayVerificationBoundary {
-  /** Pass this exact function to the shared SimplePool constructor. */
-  readonly verifyEvent: NostrEventVerifier;
-  /** Canonically admits only the exact object accepted by that function. */
-  readonly admitEvent: (event: NostrEvent) => NostrVerifiedEvent;
-}
-
-/**
- * Couple SimplePool's synchronous verification with this adapter's canonical
- * admission without a duplicate signature check or a spoofable public marker.
- */
-export function createSimplePoolNostrRelayVerificationBoundary(
-  verifier?: NostrEventVerifier,
-): SimplePoolNostrRelayVerificationBoundary {
-  const admitted = new WeakMap<NostrEvent, NostrVerifiedEvent>();
-  const boundary = Object.freeze({
-    verifyEvent(event: NostrEvent): boolean {
-      admitted.delete(event);
-      try {
-        admitted.set(event, verifyNostrEvent(event, verifier));
-        return true;
-      } catch {
-        return false;
-      }
-    },
-    admitEvent(event: NostrEvent): NostrVerifiedEvent {
-      const verified = admitted.get(event);
-      if (!verified) {
-        throw PubsubError.validation(
-          'relay event was not admitted by the configured SimplePool boundary',
-        );
-      }
-      return copyVerifiedNostrEvent(verified);
-    },
-  });
-  verificationBoundaries.add(boundary);
-  return boundary;
-}
 
 export interface SimplePoolNostrRelayTransportOptions {
   /** Read the application's configured relay URLs when each operation starts. */
@@ -86,7 +53,7 @@ export class SimplePoolNostrRelayTransport implements NostrRelayTransport {
   constructor(options: SimplePoolNostrRelayTransportOptions) {
     if (
       options.verificationBoundary !== undefined
-      && !verificationBoundaries.has(options.verificationBoundary)
+      && !isSimplePoolVerificationBoundary(options.verificationBoundary)
     ) {
       throw new TypeError('invalid SimplePool Nostr relay verification boundary');
     }

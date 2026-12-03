@@ -63,4 +63,3 @@ function nonNegative(value) {
 function validation(message) {
     return PubsubError.validation(message);
 }
-//# sourceMappingURL=mesh-peer.js.map

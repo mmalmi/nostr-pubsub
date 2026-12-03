@@ -366,7 +366,7 @@ fn policy_live_fanout_preserves_quality_admission_and_unknown_exploration() {
         assert_eq!(selected[0], "best");
         assert!(selected[1].starts_with("unknown-"));
         unknowns.insert(selected[1].clone());
-        assert!(
+        assert_eq!(
             crate::client_peers::select_policy_peers(
                 &policy,
                 peers.map(str::to_owned),
@@ -374,8 +374,8 @@ fn policy_live_fanout_preserves_quality_admission_and_unknown_exploration() {
                 1,
                 context,
             )
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+            Vec::<String>::new()
         );
     }
     assert_eq!(
@@ -385,6 +385,7 @@ fn policy_live_fanout_preserves_quality_admission_and_unknown_exploration() {
     );
 }
 
+#[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn policy_live_fanout_delivers_fresh_events_beyond_one_fixed_udp_peer_subset() {
     const LEAVES: usize = 6;

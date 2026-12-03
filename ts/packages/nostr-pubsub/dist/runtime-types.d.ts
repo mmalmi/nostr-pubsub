@@ -171,4 +171,3 @@ export interface NostrRuntimeOptions {
     reconnectDelayMs?: number;
     onError?: (error: Error) => void;
 }
-//# sourceMappingURL=runtime-types.d.ts.map

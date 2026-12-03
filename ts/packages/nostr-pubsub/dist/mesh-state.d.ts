@@ -15,4 +15,3 @@ export declare function retainOrder<V>(order: string[], map: Map<string, V>): vo
 export declare function validation(message: string): PubsubError;
 export declare function send(peerId: string, message: InvWantWireMessage): InvWantAction;
 export declare function routeHasProvider(route: UpstreamRoute, peerId: string): boolean;
-//# sourceMappingURL=mesh-state.d.ts.map

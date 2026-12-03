@@ -13,4 +13,3 @@ export declare class RuntimeReconciliation {
     start(relay: AbstractRelay, originals: NostrFilter[], deliver: (event: NostrEvent) => void): () => void;
     close(): void;
 }
-//# sourceMappingURL=runtime-reconciliation.d.ts.map

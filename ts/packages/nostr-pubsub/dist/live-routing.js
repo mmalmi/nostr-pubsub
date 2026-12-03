@@ -72,4 +72,3 @@ export const allowAllLiveRoutes = {
     checkEvent: () => allowWithPriority(0),
     checkSource: () => allowWithPriority(0),
 };
-//# sourceMappingURL=live-routing.js.map

@@ -21,7 +21,7 @@
     "directory": "ts/packages/nostr-pubsub-reconcile"
   },
   "scripts": {
-    "build": "tsc",
+    "build": "node -e \"import('node:fs').then((fs) => fs.rmSync('dist', { recursive: true, force: true }))\" && tsc",
     "check": "tsc --noEmit",
     "test": "vitest run"
   },

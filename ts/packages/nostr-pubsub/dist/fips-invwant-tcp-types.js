@@ -73,4 +73,3 @@ function unsigned(value, maximum, name, allowZero = true) {
 function validation(message) {
     return PubsubError.validation(message);
 }
-//# sourceMappingURL=fips-invwant-tcp-types.js.map

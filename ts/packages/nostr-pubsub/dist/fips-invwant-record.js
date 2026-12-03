@@ -67,4 +67,3 @@ export class InvWantRecordDecoder {
 function validation(message) {
     return PubsubError.validation(message);
 }
-//# sourceMappingURL=fips-invwant-record.js.map

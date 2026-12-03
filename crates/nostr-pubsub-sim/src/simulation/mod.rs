@@ -39,9 +39,8 @@ use nostr_pubsub::{
 };
 use nostr_pubsub_social_graph::{
     DEFAULT_PEER_RATING_SCOPE, PeerRatingPublisher, PeerReputation, PeerReputationConfig,
-    PeerReputationPolicies,
+    PeerReputationPolicies, RATING_KIND,
 };
-use nostr_social_memory::RATING_KIND;
 
 use crate::clock::VirtualScheduler;
 use crate::metrics::{NodeTrafficLedger, TrafficDirection, TrafficProvenance, basis_points};

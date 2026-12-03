@@ -59,4 +59,3 @@ export declare class InvWantMesh {
     private peersWithBehavior;
     private prune;
 }
-//# sourceMappingURL=mesh.d.ts.map

@@ -495,4 +495,3 @@ export class FipsNostrPubsubClient {
         this.onError(error instanceof Error ? error : new Error(String(error)), context);
     }
 }
-//# sourceMappingURL=fips-pubsub-client.js.map

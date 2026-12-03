@@ -92,4 +92,3 @@ export function rememberId(ids, order, id, maximum) {
 export function clientError(message) {
     return PubsubError.validation(`FIPS Nostr pubsub client: ${message}`);
 }
-//# sourceMappingURL=fips-pubsub-client-support.js.map

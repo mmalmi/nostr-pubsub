@@ -303,4 +303,3 @@ function invalidFrame(message) {
 function errorMessage(error) {
     return error instanceof Error ? error.message : String(error);
 }
-//# sourceMappingURL=wire.js.map

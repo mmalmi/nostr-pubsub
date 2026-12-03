@@ -9,4 +9,3 @@ export declare function abortTcpConnectionIfPresent(tcp: AbortableTcpEndpoint, i
 /** Finish a remote half-close while allowing a concurrent reset to release it. */
 export declare function closeTcpConnectionIfPresent(tcp: Pick<FipsTcpEndpoint, 'close' | 'state'>, id: ConnectionId, nowMs: number): Promise<void>;
 export {};
-//# sourceMappingURL=fips-tcp-cleanup.d.ts.map

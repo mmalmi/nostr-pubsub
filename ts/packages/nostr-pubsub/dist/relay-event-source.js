@@ -99,4 +99,3 @@ function ordered(events, limit) {
 function abortError(reason) {
     return new DOMException(typeof reason === 'string' ? reason : 'Nostr relay query cancelled', 'AbortError');
 }
-//# sourceMappingURL=relay-event-source.js.map

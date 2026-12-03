@@ -45,4 +45,3 @@ function candidateKeys(filter) {
         return filter.kinds.map((kind) => `kind:${kind}`);
     return ['*'];
 }
-//# sourceMappingURL=runtime-interests.js.map

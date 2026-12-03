@@ -16,4 +16,3 @@ export declare class FipsPrivacyRolePolicy {
     get ignoresRequests(): boolean;
     assertPublisher(event: NostrEvent): void;
 }
-//# sourceMappingURL=fips-privacy-role.d.ts.map

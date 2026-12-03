@@ -59,4 +59,3 @@ export declare class FipsPubsubTcpTransport {
     private ensurePeerCapacity;
     private ensureOpen;
 }
-//# sourceMappingURL=fips-pubsub-tcp-transport.d.ts.map

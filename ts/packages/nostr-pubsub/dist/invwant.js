@@ -37,4 +37,3 @@ export function invWantMessageStreamId(message) {
 function cloneContentKey(key) {
     return { streamId: key.streamId, origin: key.origin, seq: key.seq };
 }
-//# sourceMappingURL=invwant.js.map

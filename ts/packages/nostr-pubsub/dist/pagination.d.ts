@@ -37,4 +37,3 @@ export declare class HistoryCursor {
     cancel(): void;
 }
 export {};
-//# sourceMappingURL=pagination.d.ts.map

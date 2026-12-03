@@ -17,4 +17,3 @@ export declare class FipsNostrPubsubEventSource implements NostrEventReader, Nos
     subscribe(filters: NostrFilter[], handler: (event: QueryEvent) => void): Promise<NostrEventSubscription>;
     query(filters: NostrFilter[], options?: QueryOptions): Promise<QueryReport>;
 }
-//# sourceMappingURL=fips-pubsub-event-source.d.ts.map

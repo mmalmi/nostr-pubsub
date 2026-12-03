@@ -33,4 +33,3 @@ export interface PublicPeerFeedSource extends RuntimeSource {
 /** One account-lifetime source. Overlapping feeds share a bounded local display window. */
 export declare function openPublicPeerFeedSource(source: RuntimeSource, feed: FeedSet): Promise<PublicPeerFeedSource>;
 export {};
-//# sourceMappingURL=public-peer-source.d.ts.map

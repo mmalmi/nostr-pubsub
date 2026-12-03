@@ -8,4 +8,3 @@ export declare class PeerBehaviorTracker {
     observation(peerId: string): PeerBehaviorObservation | undefined;
     record(peerId: string, delta: number, evidence: PeerBehaviorEvidence): void;
 }
-//# sourceMappingURL=mesh-behavior.d.ts.map

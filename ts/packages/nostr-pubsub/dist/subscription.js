@@ -277,4 +277,3 @@ function compareSubscriptionsById(left, right) {
 function isFilterLike(value) {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
-//# sourceMappingURL=subscription.js.map

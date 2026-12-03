@@ -36,4 +36,3 @@ export declare function createAnonymousFipsDiscovery(options: AnonymousFipsOptio
     query(filters: NostrFilter[], queryOptions?: QueryOptions): Promise<QueryReport>;
     subscribe(filters: NostrFilter[], handler: (event: QueryEvent) => void): Promise<NostrEventSubscription>;
 };
-//# sourceMappingURL=anonymous-fips.d.ts.map

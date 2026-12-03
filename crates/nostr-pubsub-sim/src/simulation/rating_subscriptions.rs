@@ -1,7 +1,6 @@
 use nostr::{Alphabet, Filter, Kind, SingleLetterTag};
 use nostr_pubsub::FipsPubsubWireMessage;
-use nostr_pubsub_social_graph::DEFAULT_PEER_RATING_SCOPE;
-use nostr_social_memory::RATING_KIND;
+use nostr_pubsub_social_graph::{DEFAULT_PEER_RATING_SCOPE, RATING_KIND};
 
 use super::{
     NodeRole, PeerSelectionMode, Result, Simulation, SubscriptionPurpose, TrafficProvenance,

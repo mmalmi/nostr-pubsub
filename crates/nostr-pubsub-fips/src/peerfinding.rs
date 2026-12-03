@@ -199,7 +199,7 @@ pub async fn ingest_fips_discovery_event(
 impl super::FipsPubsubClient {
     /// Retain the default public discovery stream and restore it without a
     /// network query. The application owns the path, scope and privacy policy.
-    /// Use set_replay_source with this store (or a local permission-filtered
+    /// Use `set_replay_source` with this store (or a local permission-filtered
     /// composition) to serve it to peers. Private discovery stores must never
     /// be exposed through an identified client's replay service.
     pub async fn set_peer_announcement_store(
@@ -224,14 +224,14 @@ impl super::FipsPubsubClient {
                 ingest_fips_discovery_event(&self.inner.endpoint, event.event).await?;
             }
         }
-        let _admission = store.as_ref().map(|_| self.inner.admit()).transpose()?;
+        let admission = store.as_ref().map(|_| self.inner.admit()).transpose()?;
         let retain_local = store.is_some() && self.inner.role.advertises();
         *self
             .inner
             .peer_announcement_store
             .lock()
             .map_err(|_| super::poisoned("peer announcement store"))? = store;
-        drop(_admission);
+        drop(admission);
         // The periodic advertiser may have run before the app attached storage.
         // Persist this device's current event immediately as well.
         // Discovery-disabled endpoints have no advertised addresses, but their

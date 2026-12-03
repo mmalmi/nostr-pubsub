@@ -20,4 +20,3 @@ export function reportParts(decision) {
             return { accepted: false, priority: 0, reason: decision.reason };
     }
 }
-//# sourceMappingURL=policy.js.map

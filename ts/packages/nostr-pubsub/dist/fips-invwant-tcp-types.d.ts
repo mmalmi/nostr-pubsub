@@ -42,4 +42,3 @@ export declare class MonitoredFipsEndpoint implements FipsDatagramEndpoint {
     }): Promise<void>;
     drainCounters(): Pick<FipsInvWantTcpDriveReport, 'fipsDatagrams' | 'rejectedTcpSegments'>;
 }
-//# sourceMappingURL=fips-invwant-tcp-types.d.ts.map

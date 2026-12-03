@@ -45,4 +45,3 @@ export function normalizeInvWantMeshOptions(options) {
             : new Set([...merged.allowedKinds].map(requireKind)),
     };
 }
-//# sourceMappingURL=mesh-types.js.map

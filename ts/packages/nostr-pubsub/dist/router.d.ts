@@ -31,4 +31,3 @@ export declare class NostrPubsubRouter implements EventBus, NostrEventSubscriber
     }): Promise<RoutedLiveSubscription>;
     subscribe(filters: NostrFilter[], handler: (event: QueryEvent) => void): Promise<NostrEventSubscription>;
 }
-//# sourceMappingURL=router.d.ts.map

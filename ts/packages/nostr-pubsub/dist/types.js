@@ -171,4 +171,3 @@ function throwIfVerificationAborted(signal) {
 function verificationAbortError(reason) {
     return new DOMException(typeof reason === 'string' ? reason : 'Nostr event verification cancelled', 'AbortError');
 }
-//# sourceMappingURL=types.js.map

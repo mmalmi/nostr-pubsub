@@ -9,4 +9,3 @@ export declare class InvWantRecordDecoder {
     get remainingCapacity(): number;
     get hasCompleteRecord(): boolean;
 }
-//# sourceMappingURL=fips-invwant-record.d.ts.map

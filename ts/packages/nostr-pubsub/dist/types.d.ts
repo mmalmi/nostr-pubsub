@@ -33,4 +33,3 @@ export declare function verifyNostrEvent(event: NostrEvent, verifier?: NostrEven
 export declare function verifyNostrEventsWith(events: readonly NostrEvent[], verifier: NostrEventBatchVerifier, options?: NostrEventBatchVerificationOptions): Promise<NostrVerifiedEvent[]>;
 /** Defensive immutable copy for an event already checked at a trust boundary. */
 export declare function copyVerifiedNostrEvent(event: NostrVerifiedEvent): NostrVerifiedEvent;
-//# sourceMappingURL=types.d.ts.map

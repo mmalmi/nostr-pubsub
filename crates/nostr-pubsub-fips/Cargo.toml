@@ -1,6 +1,6 @@
 [package]
 name = "nostr-pubsub-fips"
-version = "0.6.8"
+version = "0.6.9"
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
@@ -8,7 +8,19 @@ repository.workspace = true
 description = "Authenticated FIPS peer provider for nostr-pubsub"
 documentation = "https://docs.rs/nostr-pubsub-fips"
 readme = "README.md"
-exclude = ["Cargo.lock"]
+exclude = [
+  "Cargo.lock",
+  "CHANGELOG.md",
+  "tests/**",
+  "examples/**",
+  "src/tests.rs",
+  "src/tests/**",
+  "src/peerfinding_runtime_tests.rs",
+  "src/feed/tests.rs",
+  "src/seen_ids/tests.rs",
+  "src/wire_tcp/ready_output.rs",
+  "src/wire_tcp/tests.rs",
+]
 
 [dependencies]
 async-trait.workspace = true
@@ -19,7 +31,7 @@ nostr.workspace = true
 nostr-pubsub.workspace = true
 nostr-pubsub-reconcile.workspace = true
 nostr-pubsub-social-graph.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 serde_json = "1"
 
 [dev-dependencies]
@@ -27,10 +39,10 @@ nostr-pubsub = { workspace = true, features = ["file-store"] }
 tempfile.workspace = true
 nvpn-fips-core = { workspace = true, features = ["sim-transport"] }
 hex = "0.4"
-nostr-sdk.workspace = true
 nostr-social-graph.workspace = true
 nostr-social-memory.workspace = true
 serde.workspace = true
+tokio = { workspace = true, features = ["io-std", "io-util", "macros", "rt-multi-thread", "sync", "time"] }
 
 [lints]
 workspace = true

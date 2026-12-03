@@ -12,4 +12,3 @@ export declare function filtersMatch(filters: NostrFilter[], event: NostrEvent |
 export declare function subscriptionFiltersMatch(filters: NostrFilter[], event: NostrEvent | NostrVerifiedEvent): boolean;
 export declare function filterLimit(filters: NostrFilter[]): number | undefined;
 export declare function cloneFilter(filter: NostrFilter): NostrFilter;
-//# sourceMappingURL=filter.d.ts.map

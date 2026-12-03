@@ -1,6 +1,6 @@
 [package]
 name = "nostr-pubsub-social-graph"
-version = "0.3.2"
+version = "0.3.3"
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
@@ -8,20 +8,18 @@ repository.workspace = true
 description = "Social graph policy adapter for nostr-pubsub"
 documentation = "https://docs.rs/nostr-pubsub-social-graph"
 readme = "README.md"
-exclude = ["Cargo.lock"]
+exclude = ["Cargo.lock", "tests/**", "src/reputation_tests.rs", "src/reputation_tests/**"]
 
 [dependencies]
 async-trait.workspace = true
 nostr.workspace = true
 nostr-pubsub.workspace = true
 nostr-social-graph.workspace = true
-nostr-social-memory.workspace = true
-thiserror.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-nostr-sdk.workspace = true
-tokio.workspace = true
+nostr-social-memory.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]
 workspace = true

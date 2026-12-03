@@ -19,4 +19,3 @@ export function deliveryActionForPeer(policy, interest) {
 export function deliveryActionForEvent(policy, subscriptions, peerId, event) {
     return deliveryActionForPeer(policy, subscriptions.peerInterest(peerId, event));
 }
-//# sourceMappingURL=delivery.js.map

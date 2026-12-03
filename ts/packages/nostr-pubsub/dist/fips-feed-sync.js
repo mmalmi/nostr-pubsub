@@ -163,4 +163,3 @@ export class FeedSync {
             }
     }
 }
-//# sourceMappingURL=fips-feed-sync.js.map

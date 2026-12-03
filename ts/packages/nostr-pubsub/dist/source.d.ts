@@ -21,4 +21,3 @@ export declare function localIndexSource(id: SourceId): EventSource;
 export declare function peerSource(id: SourceId): EventSource;
 export declare function fipsEndpointSource(id: SourceId): EventSource;
 export declare function relaySource(url: string): EventSource;
-//# sourceMappingURL=source.d.ts.map

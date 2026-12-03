@@ -358,4 +358,3 @@ function validation(message) {
 function storage(message) {
     return PubsubError.storage(message);
 }
-//# sourceMappingURL=fips-invwant-tcp-driver.js.map

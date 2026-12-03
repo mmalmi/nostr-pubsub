@@ -59,4 +59,3 @@ export interface PeerBehaviorObservation {
 export type PeerBehaviorEvidence = keyof Pick<PeerBehaviorObservation, 'validFrames' | 'invalidMessages' | 'unservedInventories'>;
 export declare function defaultInvWantMeshOptions(): InvWantMeshOptions;
 export declare function normalizeInvWantMeshOptions(options: Partial<InvWantMeshOptions>): InvWantMeshOptions;
-//# sourceMappingURL=mesh-types.d.ts.map

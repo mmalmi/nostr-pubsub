@@ -43,4 +43,3 @@ export declare function reportParts(decision: PolicyDecision): {
     priority: number;
     reason?: string;
 };
-//# sourceMappingURL=policy.d.ts.map

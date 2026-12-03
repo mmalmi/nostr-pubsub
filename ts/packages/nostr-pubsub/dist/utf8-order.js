@@ -22,4 +22,3 @@ function compareBytes(left, right) {
     }
     return left.length - right.length;
 }
-//# sourceMappingURL=utf8-order.js.map

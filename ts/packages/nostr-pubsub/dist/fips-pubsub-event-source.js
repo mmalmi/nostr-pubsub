@@ -101,4 +101,3 @@ function ordered(events, limit) {
 function abortError(reason) {
     return new DOMException(typeof reason === 'string' ? reason : 'FIPS pubsub query cancelled', 'AbortError');
 }
-//# sourceMappingURL=fips-pubsub-event-source.js.map

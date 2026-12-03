@@ -190,4 +190,3 @@ function errorMessage(error) {
 function validation(message) {
     return PubsubError.validation(message);
 }
-//# sourceMappingURL=mesh-codec.js.map

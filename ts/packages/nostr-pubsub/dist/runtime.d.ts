@@ -58,4 +58,3 @@ export declare class NostrRuntime {
     private ensureSubscriptionCapacity;
 }
 export declare function createNostrRuntime(options?: NostrRuntimeOptions): NostrRuntime;
-//# sourceMappingURL=runtime.d.ts.map

@@ -33,4 +33,3 @@ export function fipsEndpointSource(id) {
 export function relaySource(url) {
     return { id: url, kind: EventSourceKind.Relay, url };
 }
-//# sourceMappingURL=source.js.map

@@ -7,4 +7,3 @@ export declare function splitRelayDiscoveryFilters(filters: NostrFilter[]): {
     discovery: NostrFilter[][];
 };
 export declare function discoveryScope(filters: NostrFilter[]): string;
-//# sourceMappingURL=discovery-scope.d.ts.map

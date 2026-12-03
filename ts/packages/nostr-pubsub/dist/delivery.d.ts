@@ -11,4 +11,3 @@ export declare function inventoryToSubscribersDeliveryPolicy(): PubsubDeliveryPo
 export declare function inventoryToPeersDeliveryPolicy(): PubsubDeliveryPolicy;
 export declare function deliveryActionForPeer(policy: PubsubDeliveryPolicy, interest: PubsubPeerInterest): PubsubDeliveryAction;
 export declare function deliveryActionForEvent(policy: PubsubDeliveryPolicy, subscriptions: PubsubPeerSubscriptionStore, peerId: SourceId, event: NostrVerifiedEvent): PubsubDeliveryAction;
-//# sourceMappingURL=delivery.d.ts.map

@@ -56,4 +56,3 @@ export declare function acceptEvent(context: FipsPubsubProtocolContext, peerId: 
 export declare function retryPendingWants(context: FipsPubsubProtocolContext, nowMs: number): void;
 export declare function deliverSubscription(subscription: FipsPubsubLocalSubscription, event: NostrVerifiedEvent, sourcePeer: string, recentLimit: number, reportError: (error: unknown) => void): boolean;
 export declare function replayLocalSubscription(events: FipsPubsubEventCache, subscription: FipsPubsubLocalSubscription, replayLimit: number, recentLimit: number, reportError: (error: unknown) => void): void;
-//# sourceMappingURL=fips-pubsub-client-protocol.d.ts.map

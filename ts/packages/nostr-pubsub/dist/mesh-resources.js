@@ -101,4 +101,3 @@ export class BoundedEventCache {
         return false;
     }
 }
-//# sourceMappingURL=mesh-resources.js.map

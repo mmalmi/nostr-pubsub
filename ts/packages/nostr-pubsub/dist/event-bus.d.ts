@@ -42,4 +42,3 @@ export declare class InMemoryEventBus implements EventBus, NostrEventSubscriber 
     query(filters: NostrFilter[], options?: QueryOptions): Promise<QueryReport>;
     subscribe(filters: NostrFilter[], handler: (event: QueryEvent) => void): NostrEventSubscription;
 }
-//# sourceMappingURL=event-bus.d.ts.map

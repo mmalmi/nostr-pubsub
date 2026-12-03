@@ -9,9 +9,11 @@ use nostr_pubsub::{
     PubsubPolicy, Result, VerifiedEvent,
 };
 use nostr_social_graph::{Rating, RatingGraphConfig, SocialGraph};
-use nostr_social_memory::{RATING_KIND, rating_from_event};
 
-use crate::{SocialGraphPolicy, SocialGraphPolicyConfig, parse_verified_rating};
+use crate::{
+    RATING_KIND, SocialGraphPolicy, SocialGraphPolicyConfig, parse_verified_rating,
+    verified_rating::parse_rating_event,
+};
 
 pub const DEFAULT_PEER_RATING_SCOPE: &str = "fips.peer";
 pub const PEER_RATING_MAX_AGE: Duration = Duration::from_hours(720);
@@ -332,9 +334,9 @@ impl PeerReputation {
         if event.kind != Kind::Custom(RATING_KIND) {
             return (false, false);
         }
-        // `rating_from_event` verifies the event ID and signature before
+        // `parse_rating_event` verifies the event ID and signature before
         // parsing, so a second verification here would only duplicate CPU.
-        let Ok(rating) = rating_from_event(event) else {
+        let Ok(rating) = parse_rating_event(event) else {
             return (false, false);
         };
         self.consider_parsed_rating(event, rating, now_secs)
@@ -829,7 +831,7 @@ impl PeerRatingPublisher {
         }
         // The parser verifies the raw event ID and signature. Reuse its result
         // for publication metadata instead of parsing and verifying it again.
-        let rating = rating_from_event(event).ok()?;
+        let rating = parse_rating_event(event).ok()?;
         self.publication_from_rating(rating)
     }
 

@@ -34,6 +34,7 @@ async fn local_provider_endpoint(
     )
 }
 
+#[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn strict_reader_uses_accepting_provider_hint_and_revokes_its_only_path() {
     let rendezvous = routed::private_rendezvous_addr();
@@ -192,7 +193,10 @@ async fn strict_reader_uses_accepting_provider_hint_and_revokes_its_only_path() 
         .expect("anonymous discovery subscription stays open");
     assert_eq!(delivered.event, event);
     assert!(endpoint.routing_status().await.unwrap().client_only);
-    assert!(endpoint.bound_udp_listen_addrs().await.unwrap().is_empty());
+    assert_eq!(
+        endpoint.bound_udp_listen_addrs().await.unwrap().len(),
+        0
+    );
     let connected = endpoint
         .peers()
         .await

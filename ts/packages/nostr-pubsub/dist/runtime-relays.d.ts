@@ -72,4 +72,3 @@ export declare function filterKey(filter: NostrFilter): string;
 /** Bound duplicate verification work without trusting event IDs or public verified markers. */
 export declare function boundedVerifier(verify: (event: NostrEvent) => boolean): (event: NostrEvent) => boolean;
 export {};
-//# sourceMappingURL=runtime-relays.d.ts.map

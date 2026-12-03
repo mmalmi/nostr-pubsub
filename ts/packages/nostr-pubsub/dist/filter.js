@@ -103,4 +103,3 @@ export function cloneFilter(filter) {
     }
     return cloned;
 }
-//# sourceMappingURL=filter.js.map

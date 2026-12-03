@@ -465,10 +465,6 @@ impl FipsPubsubClient {
             endpoint.npub(),
             restricted,
         )?;
-        let codec = FipsPubsubWireCodec::new(options.max_frame_bytes)?;
-        let subscription_limits = options.subscription_limits();
-        let max_replay_events = options.max_replay_events;
-        let pending_wants = PendingWants::from_options(&options);
         let driver = WireTcpDriver::bind_for_role(
             Arc::clone(&endpoint),
             options.wire_tcp_options(),
@@ -476,69 +472,15 @@ impl FipsPubsubClient {
             role.advertises(),
         )
         .await?;
-        let command_capacity = options
-            .max_connected_peers
-            .saturating_mul(options.receive_batch_size)
-            .max(1);
-        let (transport_tx, transport_rx) = mpsc::channel(command_capacity);
-        // A transport turn can enqueue an entire receive batch before the
-        // replay workers run. Even a one-peer provider must admit its discovery
-        // and application history requests together. Keep the existing peer
-        // bound for larger meshes and the same default queue capacity.
-        let replay_capacity = options.max_connected_peers.max(options.receive_batch_size);
-        let (replay_tx, replay_rx) = mpsc::channel(replay_capacity);
-        let inner = Arc::new(ClientInner {
-            admission: Mutex::new(true),
-            role,
-            publications: Mutex::new(HashMap::new()),
-            endpoint: Arc::clone(&endpoint),
-            codec,
-            feeds: Mutex::new(client_feeds::FeedState::new(&options)),
+        let (inner, transport_rx, replay_rx) = build_client_inner(
+            endpoint,
             options,
-            routed_peers: Mutex::new(routed_peers),
+            role,
+            routed_peers,
             peer_transport,
             excluded_peer_transports,
-            event_policy: policies.events,
-            peer_policy: policies.peers,
-            unknown_peer_reserve: policies.unknown_peer_reserve,
-            transport_tx,
-            replay_source: Mutex::new(None),
-            peer_announcement_store: Mutex::new(None),
-            replay_tx,
-            connected_transport_peers: AtomicUsize::new(0),
-            req_frames_received: AtomicU64::new(0),
-            close_frames_received: AtomicU64::new(0),
-            event_frames_received: AtomicU64::new(0),
-            inv_frames_received: AtomicU64::new(0),
-            want_frames_received: AtomicU64::new(0),
-            want_frames_sent: AtomicU64::new(0),
-            subscription_events_received: AtomicU64::new(0),
-            expired_wants: AtomicU64::new(0),
-            provider_cooldowns: AtomicU64::new(0),
-            tcp_receive_batches: AtomicU64::new(0),
-            tcp_datagrams_received: AtomicU64::new(0),
-            tcp_datagrams_rejected: AtomicU64::new(0),
-            tcp_poll_turns: AtomicU64::new(0),
-            transport_errors: AtomicU64::new(0),
-            reputation_errors: AtomicU64::new(0),
-            next_subscription_id: AtomicU64::new(1),
-            subscriptions: Mutex::new(HashMap::new()),
-            peer_subscriptions: Mutex::new(PubsubPeerSubscriptionStore::new(subscription_limits)),
-            recent_events: Mutex::new(RecentEvents::new(
-                max_replay_events,
-                FIPS_NOSTR_PUBSUB_MAX_SEEN_EVENT_IDS,
-            )),
-            observed_inventories: Mutex::new(seen_ids::ScopedSeenIds::new(
-                FIPS_NOSTR_PUBSUB_MAX_OBSERVED_IDS_PER_SCOPE,
-                FIPS_NOSTR_PUBSUB_MAX_OBSERVED_IDS,
-            )),
-            observed_full_events: Mutex::new(seen_ids::ScopedSeenIds::new(
-                FIPS_NOSTR_PUBSUB_MAX_OBSERVED_IDS_PER_SCOPE,
-                FIPS_NOSTR_PUBSUB_MAX_OBSERVED_IDS,
-            )),
-            provider_behavior: Mutex::new(provider_behavior::ProviderBehavior::default()),
-            pending_wants: Mutex::new(pending_wants),
-        });
+            policies,
+        )?;
         let peerfinding_subscription = inner
             .subscribe(vec![default_peerfinding_filter()], true)
             .await?;
@@ -885,6 +827,89 @@ fn bounded_delivery_targets(
         .take(fanout)
         .map(|(_, target)| target)
         .collect()
+}
+
+fn build_client_inner(
+    endpoint: Arc<FipsEndpoint>,
+    options: FipsPubsubClientOptions,
+    role: privacy_roles::ClientRole,
+    routed_peers: Vec<String>,
+    peer_transport: Option<&'static str>,
+    excluded_peer_transports: HashSet<String>,
+    policies: FipsPubsubClientPolicies,
+) -> Result<(
+    Arc<ClientInner>,
+    mpsc::Receiver<TransportCommand>,
+    mpsc::Receiver<replay_source::ReplayRequest>,
+)> {
+    let codec = FipsPubsubWireCodec::new(options.max_frame_bytes)?;
+    let subscription_limits = options.subscription_limits();
+    let max_replay_events = options.max_replay_events;
+    let pending_wants = PendingWants::from_options(&options);
+    let command_capacity = options
+        .max_connected_peers
+        .saturating_mul(options.receive_batch_size)
+        .max(1);
+    let (transport_tx, transport_rx) = mpsc::channel(command_capacity);
+    // A transport turn can enqueue an entire receive batch before the
+    // replay workers run. Even a one-peer provider must admit its discovery
+    // and application history requests together. Keep the existing peer
+    // bound for larger meshes and the same default queue capacity.
+    let replay_capacity = options.max_connected_peers.max(options.receive_batch_size);
+    let (replay_tx, replay_rx) = mpsc::channel(replay_capacity);
+    let inner = Arc::new(ClientInner {
+        admission: Mutex::new(true),
+        role,
+        publications: Mutex::new(HashMap::new()),
+        endpoint,
+        codec,
+        feeds: Mutex::new(client_feeds::FeedState::new(&options)),
+        options,
+        routed_peers: Mutex::new(routed_peers),
+        peer_transport,
+        excluded_peer_transports,
+        event_policy: policies.events,
+        peer_policy: policies.peers,
+        unknown_peer_reserve: policies.unknown_peer_reserve,
+        transport_tx,
+        replay_source: Mutex::new(None),
+        peer_announcement_store: Mutex::new(None),
+        replay_tx,
+        connected_transport_peers: AtomicUsize::new(0),
+        req_frames_received: AtomicU64::new(0),
+        close_frames_received: AtomicU64::new(0),
+        event_frames_received: AtomicU64::new(0),
+        inv_frames_received: AtomicU64::new(0),
+        want_frames_received: AtomicU64::new(0),
+        want_frames_sent: AtomicU64::new(0),
+        subscription_events_received: AtomicU64::new(0),
+        expired_wants: AtomicU64::new(0),
+        provider_cooldowns: AtomicU64::new(0),
+        tcp_receive_batches: AtomicU64::new(0),
+        tcp_datagrams_received: AtomicU64::new(0),
+        tcp_datagrams_rejected: AtomicU64::new(0),
+        tcp_poll_turns: AtomicU64::new(0),
+        transport_errors: AtomicU64::new(0),
+        reputation_errors: AtomicU64::new(0),
+        next_subscription_id: AtomicU64::new(1),
+        subscriptions: Mutex::new(HashMap::new()),
+        peer_subscriptions: Mutex::new(PubsubPeerSubscriptionStore::new(subscription_limits)),
+        recent_events: Mutex::new(RecentEvents::new(
+            max_replay_events,
+            FIPS_NOSTR_PUBSUB_MAX_SEEN_EVENT_IDS,
+        )),
+        observed_inventories: Mutex::new(seen_ids::ScopedSeenIds::new(
+            FIPS_NOSTR_PUBSUB_MAX_OBSERVED_IDS_PER_SCOPE,
+            FIPS_NOSTR_PUBSUB_MAX_OBSERVED_IDS,
+        )),
+        observed_full_events: Mutex::new(seen_ids::ScopedSeenIds::new(
+            FIPS_NOSTR_PUBSUB_MAX_OBSERVED_IDS_PER_SCOPE,
+            FIPS_NOSTR_PUBSUB_MAX_OBSERVED_IDS,
+        )),
+        provider_behavior: Mutex::new(provider_behavior::ProviderBehavior::default()),
+        pending_wants: Mutex::new(pending_wants),
+    });
+    Ok((inner, transport_rx, replay_rx))
 }
 
 fn tcp_isn_seed(local_npub: &str) -> u64 {

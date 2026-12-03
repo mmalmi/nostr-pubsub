@@ -1,35 +1,8 @@
 import { withPublishRateLimit } from './relay-rate-limit.js';
-import { SimplePool } from 'nostr-tools';
-import { copyVerifiedNostrEvent, PubsubError, verifyNostrEvent, } from './types.js';
-const verificationBoundaries = new WeakSet();
-/**
- * Couple SimplePool's synchronous verification with this adapter's canonical
- * admission without a duplicate signature check or a spoofable public marker.
- */
-export function createSimplePoolNostrRelayVerificationBoundary(verifier) {
-    const admitted = new WeakMap();
-    const boundary = Object.freeze({
-        verifyEvent(event) {
-            admitted.delete(event);
-            try {
-                admitted.set(event, verifyNostrEvent(event, verifier));
-                return true;
-            }
-            catch {
-                return false;
-            }
-        },
-        admitEvent(event) {
-            const verified = admitted.get(event);
-            if (!verified) {
-                throw PubsubError.validation('relay event was not admitted by the configured SimplePool boundary');
-            }
-            return copyVerifiedNostrEvent(verified);
-        },
-    });
-    verificationBoundaries.add(boundary);
-    return boundary;
-}
+import { SimplePool } from 'nostr-tools/pool';
+import { verifyNostrEvent, } from './types.js';
+import { createSimplePoolNostrRelayVerificationBoundary, isSimplePoolVerificationBoundary, } from './relay-verification-boundary.js';
+export { createSimplePoolNostrRelayVerificationBoundary, };
 /** Browser/WebSocket Nostr relay carrier backed by nostr-tools SimplePool. */
 export class SimplePoolNostrRelayTransport {
     getRelays;
@@ -39,7 +12,7 @@ export class SimplePoolNostrRelayTransport {
     publishTimeoutMs;
     constructor(options) {
         if (options.verificationBoundary !== undefined
-            && !verificationBoundaries.has(options.verificationBoundary)) {
+            && !isSimplePoolVerificationBoundary(options.verificationBoundary)) {
             throw new TypeError('invalid SimplePool Nostr relay verification boundary');
         }
         if (options.verificationBoundary !== undefined && options.pool === undefined) {
@@ -246,4 +219,3 @@ function withTimeout(promise, timeoutMs) {
         });
     });
 }
-//# sourceMappingURL=simple-pool-relay-transport.js.map

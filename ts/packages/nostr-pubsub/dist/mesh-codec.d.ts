@@ -27,4 +27,3 @@ export declare class InvWantCodec {
     private checkWireLength;
 }
 export declare function meshEventJsonBytes(event: NostrEvent): number;
-//# sourceMappingURL=mesh-codec.d.ts.map

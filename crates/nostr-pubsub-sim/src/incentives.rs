@@ -229,13 +229,22 @@ pub struct IncentiveReport {
     pub honest_node_payment_endpoint_bytes: DistributionSummary,
 }
 
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum IncentiveError {
-    #[error("invalid incentive configuration: {0}")]
     InvalidConfig(&'static str),
-    #[error("invalid simulation delivery report: {0}")]
     InvalidReport(String),
 }
+
+impl std::fmt::Display for IncentiveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidConfig(message) => write!(f, "invalid incentive configuration: {message}"),
+            Self::InvalidReport(message) => write!(f, "invalid simulation delivery report: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for IncentiveError {}
 
 pub fn compare_incentive_strategies(
     report: &SimulationReport,

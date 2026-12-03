@@ -9,8 +9,7 @@ use super::{
     profile_subscription_id, pubsub_error,
 };
 use nostr::{Event, Kind};
-use nostr_pubsub_social_graph::parse_verified_rating;
-use nostr_social_memory::RATING_KIND;
+use nostr_pubsub_social_graph::{RATING_KIND, parse_verified_rating};
 
 impl Simulation {
     pub(super) fn schedule_attack_pressure(&mut self) -> Result<()> {

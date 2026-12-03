@@ -33,4 +33,3 @@ export declare class FeedSync {
     cancel(peer?: string, id?: string, owner?: FeedWindow, direction?: 'offer'): void;
 }
 export {};
-//# sourceMappingURL=fips-feed-sync.d.ts.map

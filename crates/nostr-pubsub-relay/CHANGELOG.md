@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.17 - 2026-12-03
+
+- Harden relay session and live recovery boundaries and bump `nostr-pubsub` to 0.1.25.
+- Drop unused `thiserror` dependency, narrow `tokio` features to `macros`/`rt`/`sync`/`time`, and exclude test/changelog files from the published `.crate` archive.
+
 ## 0.1.16 - 2026-11-02
 
 - Scope historical queries to each bus’s configured relays when multiple buses share an SDK client. Preserve filtering, verification, deduplication, ordering, and limits.

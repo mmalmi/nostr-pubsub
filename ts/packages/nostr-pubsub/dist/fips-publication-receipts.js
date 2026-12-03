@@ -41,4 +41,3 @@ export class FipsPublicationReceipts {
     }
     close() { this.pending?.finish(new Error('Anonymous publisher closed')); }
 }
-//# sourceMappingURL=fips-publication-receipts.js.map

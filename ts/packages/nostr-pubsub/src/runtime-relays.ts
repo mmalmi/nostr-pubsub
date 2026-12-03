@@ -2,7 +2,7 @@ import { RateLimitAwarePool, withPublishRateLimit } from './relay-rate-limit.js'
 import type { SubCloser } from 'nostr-tools/abstract-pool';
 import { verifyEvent } from 'nostr-tools/pure';
 import { matchNostrFilter, subscriptionFiltersMatch } from './filter.js';
-import { createSimplePoolNostrRelayVerificationBoundary } from './simple-pool-relay-transport.js';
+import { createSimplePoolNostrRelayVerificationBoundary } from './relay-verification-boundary.js';
 import { verifyNostrEvent, validateQueryOptions, type NostrEvent, type NostrEventVerifier, type NostrFilter, type NostrVerifiedEvent, type QueryOptions } from './types.js';
 import type { NostrRuntimeOptions, RuntimeQueryResult, RuntimeRelayStats } from './runtime-types.js';
 import { RuntimeReconciliation } from './runtime-reconciliation.js';

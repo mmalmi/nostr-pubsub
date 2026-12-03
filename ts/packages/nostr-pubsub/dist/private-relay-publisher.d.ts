@@ -31,4 +31,3 @@ export type PrivateRelayPublisher = Pick<NostrRuntime, 'publish' | 'retryPending
  * does not hide network addresses or timing.
  */
 export declare function createPrivateRelayPublisher(options?: PrivateRelayPublisherOptions): PrivateRelayPublisher;
-//# sourceMappingURL=private-relay-publisher.d.ts.map

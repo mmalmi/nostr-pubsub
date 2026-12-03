@@ -16,4 +16,3 @@ export declare class FipsPublicationReceipts {
     receive(peer: string, eventId: string, accepted: boolean, message: string): void;
     close(): void;
 }
-//# sourceMappingURL=fips-publication-receipts.d.ts.map

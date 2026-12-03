@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.45
+
+Optimize published package size and consumer bundle imports:
+
+- Omit TypeScript source files, `.map` sourcemaps, and `CHANGELOG.md` from the published tarball (cutting tarball size from 300.3 kB to 115.4 kB and unpacked size from 1.4 MB to 495.6 kB) and clean `dist/` before builds.
+- Replace top-level `nostr-tools` barrel import with `nostr-tools/pool`, decouple `nostr-pubsub/private-relays` from `SimplePoolNostrRelayTransport` via `relay-verification-boundary.ts`, and reuse local `matchNostrFilter` instead of `nostr-tools/filter` in runtime reconciliation.
+
 ## 0.5.44
 
 Preserve NIP-50 search relay/index semantics in `matchNostrFilter` instead of rejecting multi-word or tag-matched search results that do not contain the literal query substring in `event.content`.

@@ -58,4 +58,3 @@ export function discoveryScope(filters) {
         throw new Error('Different public keys require separate discovery connections');
     return scopes[0];
 }
-//# sourceMappingURL=discovery-scope.js.map

@@ -14,7 +14,7 @@ use nostr_social_graph::SocialGraphBackend;
 mod reputation;
 mod verified_rating;
 pub use reputation::*;
-pub use verified_rating::parse_verified_rating;
+pub use verified_rating::{RATING_KIND, parse_verified_rating};
 
 pub const DEFAULT_SOCIAL_GRAPH_ENTRYPOINT_NPUB: &str =
     "npub1g53mukxnjkcmr94fhryzkqutdz2ukq4ks0gvy5af25rgmwsl4ngq43drvk";

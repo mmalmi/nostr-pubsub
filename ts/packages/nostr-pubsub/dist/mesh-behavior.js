@@ -39,4 +39,3 @@ export class PeerBehaviorTracker {
         this.behaviors.set(peerId, behavior);
     }
 }
-//# sourceMappingURL=mesh-behavior.js.map

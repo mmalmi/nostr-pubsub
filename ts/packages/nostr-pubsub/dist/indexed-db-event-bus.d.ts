@@ -16,4 +16,3 @@ export declare class IndexedDbEventBus implements EventBus {
     close(): void;
     private transaction;
 }
-//# sourceMappingURL=indexed-db-event-bus.d.ts.map

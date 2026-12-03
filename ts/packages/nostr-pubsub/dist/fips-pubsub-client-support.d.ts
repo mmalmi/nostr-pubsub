@@ -15,4 +15,3 @@ export declare function parseConnectionEvent(event: unknown): {
 } | undefined;
 export declare function rememberId(ids: Set<string>, order: string[], id: string, maximum: number): void;
 export declare function clientError(message: string): PubsubError;
-//# sourceMappingURL=fips-pubsub-client-support.d.ts.map

@@ -363,4 +363,3 @@ export class MemoryEventStore {
 function pendingCount(entry) {
     return entry ? 1 + (entry.additionalScopes?.length ?? 0) : 0;
 }
-//# sourceMappingURL=runtime-store.js.map

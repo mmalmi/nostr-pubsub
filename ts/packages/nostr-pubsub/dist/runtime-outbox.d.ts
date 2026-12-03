@@ -12,4 +12,3 @@ export declare function publicationOptions(options: RuntimePublishOptions): Runt
 export declare function pendingPublications(rows: RuntimeOutboxEntry[]): RuntimeOutboxEntry[];
 export declare function updatePublicationScope(store: RuntimeEventStore, event: NostrEvent, destination: Destination, action: 'queue' | 'retire'): Promise<void>;
 export {};
-//# sourceMappingURL=runtime-outbox.d.ts.map

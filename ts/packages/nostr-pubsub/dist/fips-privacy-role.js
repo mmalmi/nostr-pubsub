@@ -66,4 +66,3 @@ export class FipsPrivacyRolePolicy {
             throw new Error('Requires an anonymous private publication role');
     }
 }
-//# sourceMappingURL=fips-privacy-role.js.map

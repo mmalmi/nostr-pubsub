@@ -109,4 +109,3 @@ export function retainedEventIsCurrent(event) {
     return !(event.kind >= 20000 && event.kind < 30000) && event.created_at <= now + 300;
 }
 function bytes(event) { return utf8Encoder.encode(JSON.stringify(event)).length; }
-//# sourceMappingURL=retained-events.js.map

@@ -104,4 +104,3 @@ export class InvWantRecordQueues {
     }
 }
 function storage(message) { return PubsubError.storage(message); }
-//# sourceMappingURL=fips-invwant-tcp-queue.js.map

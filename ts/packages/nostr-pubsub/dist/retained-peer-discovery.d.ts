@@ -18,4 +18,3 @@ export declare class RetainedPeerDiscovery {
     subscribe(filter: NostrFilter, onEvent: (event: NostrEvent, source: string) => void): Promise<() => void>;
     close(): Promise<void>;
 }
-//# sourceMappingURL=retained-peer-discovery.d.ts.map

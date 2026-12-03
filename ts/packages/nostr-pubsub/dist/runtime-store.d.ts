@@ -35,4 +35,3 @@ export declare class MemoryEventStore implements RuntimeEventStore {
     putPending(entry: RuntimeOutboxEntry): Promise<void>;
     deletePending(id: string): Promise<void>;
 }
-//# sourceMappingURL=runtime-store.d.ts.map

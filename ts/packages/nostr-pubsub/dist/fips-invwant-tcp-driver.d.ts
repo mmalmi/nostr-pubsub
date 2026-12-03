@@ -38,4 +38,3 @@ export declare class FipsInvWantTcpDriver {
     private ensurePeerCapacity;
     private ensureOpen;
 }
-//# sourceMappingURL=fips-invwant-tcp-driver.d.ts.map

@@ -1,10 +1,12 @@
 use std::borrow::Cow;
 
-use nostr::Kind;
+use nostr::{Event, Kind};
 use nostr_pubsub::{PubsubError, Result, VerifiedEvent};
 use nostr_social_graph::Rating;
-use nostr_social_memory::RATING_KIND;
 use uuid::Uuid;
+
+/// Nostr event kind carrying `nostr-social-memory` fact-op rating records.
+pub const RATING_KIND: u16 = 7_368;
 
 const SCHEMA_VERSION: &str = "1";
 const TYPE_RATING: &str = "rating";
@@ -16,7 +18,27 @@ type FactEntry<'a> = (&'a str, Vec<String>);
 /// Parses a `nostr-social-memory` rating from an event whose Nostr ID and
 /// Schnorr signature were already verified at the trust boundary.
 pub fn parse_verified_rating(verified: &VerifiedEvent) -> Result<Rating> {
-    let event = verified.as_event();
+    parse_rating_fields(verified.as_event())
+}
+
+/// Verifies the event ID and Schnorr signature, then parses its rating fields.
+pub(crate) fn parse_rating_event(event: &Event) -> Result<Rating> {
+    if event.kind != Kind::from(RATING_KIND) {
+        return Err(validation(format!(
+            "wrong fact op kind: expected {RATING_KIND}, got {:?}",
+            event.kind
+        )));
+    }
+    if !event.content.is_empty() {
+        return Err(validation("fact events must have empty content"));
+    }
+    event
+        .verify()
+        .map_err(|error| validation(format!("fact event signature failed: {error}")))?;
+    parse_rating_fields(event)
+}
+
+fn parse_rating_fields(event: &Event) -> Result<Rating> {
     if event.kind != Kind::from(RATING_KIND) {
         return Err(validation(format!(
             "wrong fact op kind: expected {RATING_KIND}, got {:?}",
@@ -317,7 +339,32 @@ mod tests {
     use nostr_social_graph::Rating;
     use nostr_social_memory::{RATING_KIND, RatingEventExt, rating_from_event};
 
-    use super::parse_verified_rating;
+    use super::{RATING_KIND as LOCAL_RATING_KIND, parse_rating_event, parse_verified_rating};
+
+    #[test]
+    fn rating_kind_matches_nostr_social_memory() {
+        assert_eq!(LOCAL_RATING_KIND, RATING_KIND);
+    }
+
+    #[test]
+    fn parse_rating_event_rejects_tampered_signature() {
+        let keys = Keys::generate();
+        let rating = Rating::new(
+            keys.public_key().to_hex(),
+            Keys::generate().public_key().to_hex(),
+            10,
+            0,
+            100,
+        );
+        let mut tampered = rating.to_event(&keys).unwrap();
+        assert_eq!(
+            parse_rating_event(&tampered).unwrap(),
+            rating_from_event(&tampered).unwrap()
+        );
+        tampered.pubkey = Keys::generate().public_key();
+        assert!(parse_rating_event(&tampered).is_err());
+        assert!(rating_from_event(&tampered).is_err());
+    }
 
     #[test]
     fn verified_rating_preserves_record_uuid_validation() {

@@ -139,4 +139,3 @@ function isPublicHost(host) {
         return false;
     return !/(?:^|\.)(?:localhost|local|localdomain|localnet|lan|internal|home|corp|intranet|arpa|private|alt|onion|test|invalid|example)$/.test(host);
 }
-//# sourceMappingURL=relay-lists.js.map

@@ -39,4 +39,3 @@ export interface RelayRetryStore {
 }
 /** Run independent destination passes and persist backoff. The host supplies the wake-up mechanism. */
 export declare function retryRelayOutbox(relays: readonly string[], store: RelayRetryStore, run: (relay: string) => Promise<void>, onDeferred: (relay: string, until: number) => void, onError: (relay: string, error: unknown) => void): Promise<void>;
-//# sourceMappingURL=relay-outbox.d.ts.map

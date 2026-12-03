@@ -72,4 +72,3 @@ export function updatePublicationScope(store, event, destination, action) {
         return first && { event, ...first, ...(additionalScopes.length ? { additionalScopes } : {}) };
     });
 }
-//# sourceMappingURL=runtime-outbox.js.map

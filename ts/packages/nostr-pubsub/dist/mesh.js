@@ -407,4 +407,3 @@ export class InvWantMesh {
         retainMap(this.wantForwarded, (expiry, eventId) => expiry > nowMs && this.upstreamRoutes.has(eventId));
     }
 }
-//# sourceMappingURL=mesh.js.map

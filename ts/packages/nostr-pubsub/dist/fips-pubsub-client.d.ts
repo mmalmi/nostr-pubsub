@@ -60,4 +60,3 @@ export declare class FipsNostrPubsubClient {
     private requireStarted;
     private report;
 }
-//# sourceMappingURL=fips-pubsub-client.d.ts.map

@@ -20,4 +20,3 @@ export declare class RateLimitAwarePool extends AbstractSimplePool {
 /** Release the wire observer on success, rejection and caller-supplied timeout. */
 export declare function withPublishRateLimit<T>(pool: object, url: string, id: string, publish: () => Promise<T>): Promise<T>;
 export {};
-//# sourceMappingURL=relay-rate-limit.d.ts.map

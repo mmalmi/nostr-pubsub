@@ -1,5 +1,5 @@
-import { matchFilters } from 'nostr-tools/filter';
 import { Reconciliation } from 'nostr-pubsub-reconcile';
+import { matchNostrFilter } from './filter.js';
 import { RelayReconciliationCapabilities } from './runtime-relay-capabilities.js';
 /** Uses the pool's public custom-message subscriptions; never owns a second socket. */
 export class RuntimeReconciliation {
@@ -82,7 +82,7 @@ export class RuntimeReconciliation {
                     close();
                     return;
                 }
-                const engine = new Reconciliation(records.filter(event => matchFilters([filter], event)).map(event => ({
+                const engine = new Reconciliation(records.filter(event => matchNostrFilter(filter, event)).map(event => ({
                     timestamp: BigInt(event.created_at), id: fromHex(event.id, 32),
                 })), { since: BigInt(filter.since), until: BigInt(filter.until) }, this.limits);
                 const initial = await engine.initiate();
@@ -99,7 +99,7 @@ export class RuntimeReconciliation {
                     const requested = { ...filter, ids: [...needed], limit: needed.size };
                     download = relay.prepareSubscription([requested], {
                         id: `pubsub-neg-fetch-${++this.serial}`,
-                        onevent: event => { if (current() && needed.has(event.id) && matchFilters([filter], event))
+                        onevent: event => { if (current() && needed.has(event.id) && matchNostrFilter(filter, event))
                             deliver(event); },
                         oneose: close, onclose: close,
                     });
@@ -178,4 +178,3 @@ function fromHex(value, exactBytes, maxBytes = 32) {
     return Uint8Array.from(value.match(/../g), byte => parseInt(byte, 16));
 }
 function toHex(value) { return Array.from(value, byte => byte.toString(16).padStart(2, '0')).join(''); }
-//# sourceMappingURL=runtime-reconciliation.js.map

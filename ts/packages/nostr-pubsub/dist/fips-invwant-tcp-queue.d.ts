@@ -16,4 +16,3 @@ export declare class InvWantRecordQueues {
     clear(): void;
     restart(peerId: string): void;
 }
-//# sourceMappingURL=fips-invwant-tcp-queue.d.ts.map

@@ -102,4 +102,3 @@ export class HistoryCursor {
     /** Invalidates outstanding callbacks; construct a new cursor for a new query. */
     cancel() { this.active = undefined; this.stopped = true; }
 }
-//# sourceMappingURL=pagination.js.map

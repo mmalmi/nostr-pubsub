@@ -569,4 +569,3 @@ function bounded(promise, timeout) {
         promise.then((value) => { clearTimeout(timer); resolve(value); }, (error) => { clearTimeout(timer); reject(error); });
     });
 }
-//# sourceMappingURL=runtime.js.map

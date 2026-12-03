@@ -1,4 +1,4 @@
-use nostr_sdk::prelude::{EventBuilder, Keys, ToBech32};
+use nostr::{EventBuilder, Keys, ToBech32};
 use nostr_social_memory::RatingEventExt;
 
 use super::*;

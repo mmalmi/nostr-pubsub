@@ -75,4 +75,3 @@ export declare function withRouteReason(route: SourceRoute, reason: string): Sou
 export declare function withRouteCapability(route: SourceRoute, capability: string): SourceRoute;
 export declare function withRouteCapabilities(route: SourceRoute, capabilities: string[]): SourceRoute;
 export declare function queryRoutesWithPolicy(routes: RouteQuerySource[], filters: NostrFilter[], options: RoutedQueryOptions, policy: PubsubPolicy, authorPubkey?: string, capabilities?: string[]): Promise<RoutedQueryReport>;
-//# sourceMappingURL=routing.d.ts.map

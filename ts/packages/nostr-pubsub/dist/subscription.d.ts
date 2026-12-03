@@ -35,4 +35,3 @@ export declare class PubsubPeerSubscriptionStore {
     private touchPeer;
     private evictPeersOverLimit;
 }
-//# sourceMappingURL=subscription.d.ts.map

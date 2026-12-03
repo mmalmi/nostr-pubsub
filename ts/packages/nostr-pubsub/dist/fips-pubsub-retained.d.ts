@@ -16,4 +16,3 @@ export declare class FipsRetainedReplay {
     replay(peer: string, subscription: string, filters: NostrFilter[]): Promise<void>;
     close(): void;
 }
-//# sourceMappingURL=fips-pubsub-retained.d.ts.map

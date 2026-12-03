@@ -21,4 +21,3 @@ export declare class FipsPubsubInvWantState {
     private trim;
     private delete;
 }
-//# sourceMappingURL=fips-pubsub-invwant.d.ts.map

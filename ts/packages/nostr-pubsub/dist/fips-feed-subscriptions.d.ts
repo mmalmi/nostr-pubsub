@@ -43,4 +43,3 @@ export declare class FipsFeedSubscriptions {
     disconnect(peer?: string): void;
 }
 export {};
-//# sourceMappingURL=fips-feed-subscriptions.d.ts.map

@@ -6,4 +6,3 @@ export declare class RelayReconciliationCapabilities {
     constructor(fetcher: typeof fetch | undefined, timeoutMs: number);
     supports(url: string, signal: AbortSignal): Promise<boolean>;
 }
-//# sourceMappingURL=runtime-relay-capabilities.d.ts.map

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.25 - 2026-12-03
+
+- Harden `FileEventBus`, `InvWantMesh`, `RetainedEvents`, subscription store, and router security boundaries.
+- Reduce crate dependencies and feature footprint: drop unused `nostr/nip44` and `thiserror`, and narrow optional `file-store` `tokio` features to `rt` and `sync`.
+- Trim published `.crate` archive size by excluding tests and changelog files.
+
 ## 0.1.24 - 2026-11-28
 
 - Bound temporary memory when restoring a lazy event stream. Keep the newest coordinate winners in small batches and apply the final byte limit after replacements are known, preserving snapshot contents.

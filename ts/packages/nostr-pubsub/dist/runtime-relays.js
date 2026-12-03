@@ -1,7 +1,7 @@
 import { RateLimitAwarePool, withPublishRateLimit } from './relay-rate-limit.js';
 import { verifyEvent } from 'nostr-tools/pure';
 import { matchNostrFilter, subscriptionFiltersMatch } from './filter.js';
-import { createSimplePoolNostrRelayVerificationBoundary } from './simple-pool-relay-transport.js';
+import { createSimplePoolNostrRelayVerificationBoundary } from './relay-verification-boundary.js';
 import { verifyNostrEvent, validateQueryOptions } from './types.js';
 import { RuntimeReconciliation } from './runtime-reconciliation.js';
 import { abortError, expired, selectStoredEvents } from './runtime-store.js';
@@ -424,4 +424,3 @@ export function boundedVerifier(verify) {
         return true;
     };
 }
-//# sourceMappingURL=runtime-relays.js.map

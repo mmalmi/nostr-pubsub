@@ -128,4 +128,3 @@ function eventPayloadBytes(event) {
     payloadSizes.set(event, size);
     return size;
 }
-//# sourceMappingURL=fips-pubsub-client-protocol.js.map

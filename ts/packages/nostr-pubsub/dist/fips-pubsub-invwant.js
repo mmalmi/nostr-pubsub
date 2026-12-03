@@ -162,4 +162,3 @@ export class FipsPubsubInvWantState {
             this.order.splice(index, 1);
     }
 }
-//# sourceMappingURL=fips-pubsub-invwant.js.map

@@ -27,4 +27,3 @@ export declare class NostrRelayEventSource implements NostrEventReader, NostrEve
     subscribe(filters: NostrFilter[], handler: (event: QueryEvent) => void): NostrEventSubscription;
     query(filters: NostrFilter[], options?: QueryOptions): Promise<QueryReport>;
 }
-//# sourceMappingURL=relay-event-source.d.ts.map

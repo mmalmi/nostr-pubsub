@@ -37,4 +37,3 @@ export declare class BoundedEventCache {
     prune(nowMs: number): void;
     private evictOldest;
 }
-//# sourceMappingURL=mesh-resources.d.ts.map

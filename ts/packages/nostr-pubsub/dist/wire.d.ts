@@ -57,4 +57,3 @@ export declare class FipsPubsubWireAdapter {
     applyInbound(peerId: SourceId, message: FipsPubsubWireMessage): FipsPubsubInbound;
     encodeOutbound(message: FipsPubsubWireMessage): Uint8Array;
 }
-//# sourceMappingURL=wire.d.ts.map

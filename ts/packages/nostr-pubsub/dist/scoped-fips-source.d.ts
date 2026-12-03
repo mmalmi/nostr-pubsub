@@ -15,4 +15,3 @@ export interface ScopedFipsSourceOptions {
 export declare function createScopedFipsSource(options: ScopedFipsSourceOptions): RuntimeSource & {
     close(): void;
 };
-//# sourceMappingURL=scoped-fips-source.d.ts.map

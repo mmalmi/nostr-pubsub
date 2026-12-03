@@ -1,13 +1,14 @@
 [package]
 name = "nostr-pubsub-reconcile"
-version = "0.1.4"
+version = "0.1.5"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Bounded, transport-independent Negentropy reconciliation for native and browser clients"
+exclude = ["Cargo.lock", "tests/**", "examples/**", "src/malformed_tests.rs"]
 
 [dependencies]
-sha2 = "0.10"
+sha2 = { version = "0.10", default-features = false }
 
 [dev-dependencies]
 negentropy = "=0.5.2"

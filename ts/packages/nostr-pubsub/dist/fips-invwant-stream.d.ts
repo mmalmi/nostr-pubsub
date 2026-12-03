@@ -55,4 +55,3 @@ export declare class FipsInvWantStream {
     private decodeRecords;
     private encodeActions;
 }
-//# sourceMappingURL=fips-invwant-stream.d.ts.map

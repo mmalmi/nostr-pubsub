@@ -7,4 +7,3 @@ export declare class RuntimeInterests<T> {
     remove(value: T): void;
     candidates(event: NostrEvent): Set<T>;
 }
-//# sourceMappingURL=runtime-interests.d.ts.map

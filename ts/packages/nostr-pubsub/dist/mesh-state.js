@@ -59,4 +59,3 @@ export function send(peerId, message) {
 export function routeHasProvider(route, peerId) {
     return route.providers.has(peerId);
 }
-//# sourceMappingURL=mesh-state.js.map

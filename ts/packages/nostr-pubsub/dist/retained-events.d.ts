@@ -14,4 +14,3 @@ export declare class RetainedEvents {
     query(filters: NostrFilter[], options?: QueryOptions): NostrVerifiedEvent[];
 }
 export declare function retainedEventIsCurrent(event: NostrEvent): boolean;
-//# sourceMappingURL=retained-events.d.ts.map

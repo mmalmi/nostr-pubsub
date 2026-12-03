@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.9 - 2026-12-03
+
+- Harden FIPS pubsub stream, TCP wire, peer feed, and pending-want security boundaries.
+- Update to `nostr-pubsub` 0.1.25, `nostr-pubsub-reconcile` 0.1.5, and `nostr-pubsub-social-graph` 0.3.3, narrow `tokio` features, drop unused dev `nostr-sdk`, and exclude tests/examples/changelog from the published `.crate` archive.
+
 ## 0.6.6 - 2026-11-16
 
 - Add public peer feeds with Negentropy catch-up, wire-compatible with the

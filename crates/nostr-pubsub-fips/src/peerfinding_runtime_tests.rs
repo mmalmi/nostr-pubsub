@@ -559,6 +559,7 @@ async fn announcement_store_reports_endpoint_control_errors() {
     unregister_sim_network(&network_id);
 }
 
+#[allow(clippy::too_many_lines)]
 async fn assert_reopened_announcements_replay(discovery_enabled: bool) {
     use nostr_pubsub::{EventRetentionPolicy, FileEventBus, QueryOptions};
     let directory = tempfile::tempdir().expect("cache directory");
@@ -623,12 +624,13 @@ async fn assert_reopened_announcements_replay(discovery_enabled: bool) {
         .expect("retained local announcements");
     assert_eq!(local_adverts.events.is_empty(), !discovery_enabled);
     if !discovery_enabled {
-        assert!(
+        assert_eq!(
             endpoint_a
                 .local_advertised_endpoints()
                 .await
                 .unwrap()
-                .is_empty()
+                .len(),
+            0
         );
     }
     // A failed replacement must report the storage error and preserve the
@@ -674,12 +676,13 @@ async fn assert_reopened_announcements_replay(discovery_enabled: bool) {
     assert_eq!(response.events[0].event, announcement);
     assert_eq!(response.events[0].source.id.as_str(), endpoint_a.npub());
     for endpoint in [&endpoint_a, &endpoint_b] {
-        assert!(
+        assert_eq!(
             endpoint
                 .relay_statuses()
                 .await
                 .expect("relay snapshot")
-                .is_empty()
+                .len(),
+            0
         );
     }
     requester.shutdown().await;
@@ -701,7 +704,7 @@ async fn assert_reopened_announcements_replay(discovery_enabled: bool) {
     )
     .await
     .expect("shutdown released cache writer");
-    assert!(
+    assert_eq!(
         reopened
             .query(
                 vec![Filter::new().id(announcement.as_event().id)],
@@ -710,7 +713,7 @@ async fn assert_reopened_announcements_replay(discovery_enabled: bool) {
             .await
             .expect("second restart")
             .events
-            .len()
-            == 1
+            .len(),
+        1
     );
 }

@@ -39,4 +39,3 @@ export declare function relayListEntries(event: NostrEvent): RelayListEntry[];
  * anywhere, and the caller decides whether to use any of it.
  */
 export declare function rankRelays(events: Iterable<NostrEvent>, options?: RelayRankOptions): RankedRelay[];
-//# sourceMappingURL=relay-lists.d.ts.map

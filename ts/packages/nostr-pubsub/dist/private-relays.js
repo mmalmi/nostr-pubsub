@@ -4,4 +4,3 @@ export { isRelayDiscoveryFilter, splitRelayDiscoveryFilters } from './discovery-
 export { normalizeRelayUrl, rankRelays, relayListEntries, MAX_RELAY_URL_LENGTH, RELAY_LIST_KIND, } from './relay-lists.js';
 export { createNostrRuntime, NostrRuntime } from './runtime.js';
 export { MemoryEventStore } from './runtime-store.js';
-//# sourceMappingURL=private-relays.js.map

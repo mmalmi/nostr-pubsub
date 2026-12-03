@@ -12,4 +12,3 @@ export function defaultFipsNostrPubsubClientLimits() {
         receiveBatchSize: 64,
     };
 }
-//# sourceMappingURL=fips-pubsub-client-types.js.map

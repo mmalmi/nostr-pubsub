@@ -19,4 +19,3 @@ export declare function subscribeRoutesWithPolicy(routes: LiveRouteSource[], fil
     maxSeenEvents?: number;
 }): Promise<RoutedLiveSubscription>;
 export declare const allowAllLiveRoutes: PubsubPolicy;
-//# sourceMappingURL=live-routing.d.ts.map

@@ -45,4 +45,3 @@ export interface FipsNostrPubsubSubscription {
 }
 export type FipsNostrPubsubEventHandler = (event: NostrVerifiedEvent, sourcePeer: string) => void;
 export declare function defaultFipsNostrPubsubClientLimits(): FipsNostrPubsubClientLimits;
-//# sourceMappingURL=fips-pubsub-client-types.d.ts.map

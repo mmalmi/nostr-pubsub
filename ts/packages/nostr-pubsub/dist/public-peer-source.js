@@ -198,4 +198,3 @@ export async function openPublicPeerFeedSource(source, feed) {
     await result.replaceFeed(feed);
     return result;
 }
-//# sourceMappingURL=public-peer-source.js.map
