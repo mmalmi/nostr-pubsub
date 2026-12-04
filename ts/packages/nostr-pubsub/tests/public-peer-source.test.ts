@@ -134,3 +134,28 @@ it('keeps notification and bulk feeds independent, deduplicates overlaps, and er
   await expect(combined.replaceFeed({ ...notifications, owner: 'bad' })).rejects.toThrow();
   combined.close();
 });
+
+it('gossips arbitrary public kinds on wildcard public feeds while blocking private and ephemeral kinds', async () => {
+  const network = new MemoryFipsNetwork();
+  const reader = new FipsNostrPubsubClient({ node: network.node(a), localPeerId: a, peers: () => [b] }).start();
+  const author = new FipsNostrPubsubClient({ node: network.node(b), localPeerId: b, peers: () => [a] }).start();
+  try {
+    const readerFeed = await openPublicPeerFeedSource(new FipsNostrPubsubEventSource(reader), { type: 'public' });
+    const authorFeed = await openPublicPeerFeedSource(new FipsNostrPubsubEventSource(author), { type: 'public' });
+    await vi.waitFor(() => expect(author.peerSubscriptionCount(a)).toBe(1));
+    const received: number[] = [];
+    await readerFeed.subscribe!([{}], record => received.push(record.event.kind));
+    for (const kind of [1, 1311, 30064, 30311, 34235]) {
+      await authorFeed.publish!(sign(kind), localIndexSource('outbox'));
+    }
+    await author.publish(sign(24242)); // ephemeral Blossom auth should never cross public feeds
+    await author.publish(sign(37368, [['type', 'group_roster']]));
+    await vi.waitFor(() => expect(received).toEqual([1, 1311, 30064, 30311, 34235]));
+    expect(received).not.toContain(24242);
+    expect(received).not.toContain(37368);
+    readerFeed.close();
+    authorFeed.close();
+  } finally {
+    await Promise.all([reader.stop(), author.stop()]);
+  }
+});

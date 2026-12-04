@@ -268,7 +268,17 @@ export {
   type HistoryPageStatus,
 } from './pagination.js';
 
-export { publicPeerSource, openPublicPeerFeedSource, subscribePublicPeerFeed, type PublicPeerFeed, type PublicPeerFeedSource } from './public-peer-source.js';
+export {
+  ephemeralKind,
+  openPublicPeerFeedSource,
+  privatePeerEvent,
+  publicFeedExcludedEvent,
+  publicPeerSource,
+  subscribePublicPeerFeed,
+  validPublicFeedFilter,
+  type PublicPeerFeed,
+  type PublicPeerFeedSource,
+} from './public-peer-source.js';
 
 export {
   enqueueRelayPublication, drainRelayOutbox, retryRelayOutbox, relayRetryDeadline,

@@ -1,6 +1,6 @@
 import { Reconciliation } from 'nostr-pubsub-reconcile';
 import { subscriptionFiltersMatch } from './filter.js';
-import { privatePeerEvent } from './public-peer-source.js';
+import { publicFeedExcludedEvent } from './public-peer-source.js';
 import { expired } from './runtime-store.js';
 import type { NostrFilter, NostrVerifiedEvent } from './types.js';
 import type { FipsPubsubWireMessage } from './wire.js';
@@ -22,7 +22,7 @@ export class FeedWindow {
     if (this.records.size > this.limit) this.records.delete(this.records.keys().next().value!);
   }
   accepts(event: Event): boolean {
-    return !privatePeerEvent(event) && !expired(event) && subscriptionFiltersMatch([this.filter], event);
+    return !publicFeedExcludedEvent(event) && !expired(event) && subscriptionFiltersMatch([this.filter], event);
   }
   get(id: string) { return this.records.get(id); }
   snapshot(): Event[] { return [...this.records.values()].filter(event => this.accepts(event)); }

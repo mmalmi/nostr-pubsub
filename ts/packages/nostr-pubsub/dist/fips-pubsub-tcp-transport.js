@@ -5,7 +5,7 @@ import { fipsInvWantTcpPeerOrderKey } from './fips-invwant-tcp-types.js';
 import { abortTcpConnectionIfPresent, closeTcpConnectionIfPresent } from './fips-tcp-cleanup.js';
 import { PubsubError } from './types.js';
 const STREAM_IO_CHUNK_BYTES = 16 * 1024;
-const TCP_POLL_INTERVAL_MS = 50;
+const TCP_POLL_INTERVAL_MS = 15;
 const MAX_READY_INPUT_TURNS = 16;
 const ACTIVE_STATES = new Set([State.Established, State.CloseWait]);
 const CONNECTING_STATES = new Set([

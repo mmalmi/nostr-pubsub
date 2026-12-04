@@ -204,17 +204,33 @@ const fn private_kind(kind: u16) -> bool {
     matches!(kind, 4 | 13 | 14 | 1059 | 1060 | 21111)
 }
 
-/// The filters a feed may carry: public kinds only, optionally narrowed to at
-/// most 256 authors, or to one recipient of public notification kinds.
+/// NIP-01 ephemeral event kinds never travel in a public peer feed.
+#[must_use]
+pub const fn is_ephemeral_kind(kind: u16) -> bool {
+    kind >= 20_000 && kind < 30_000
+}
+
+/// Private events and NIP-01 ephemeral events are excluded from public peer feeds.
+#[must_use]
+pub fn public_feed_excluded_event(event: &VerifiedEvent) -> bool {
+    private_peer_event(event) || is_ephemeral_kind(event.as_event().kind.as_u16())
+}
+
+/// The filters a feed may carry: all public kinds (wildcard `{}`) or an
+/// explicit list of public kinds, optionally narrowed to at most 256 authors,
+/// or to one recipient of public notification kinds.
 #[must_use]
 pub fn valid_public_feed_filter(filter: &Filter) -> bool {
-    let Some(kinds) = filter.kinds.as_ref() else {
+    if let Some(kinds) = filter.kinds.as_ref()
+        && (kinds.is_empty()
+            || kinds.len() > MAX_FEED_KINDS
+            || kinds
+                .iter()
+                .any(|kind| private_kind(kind.as_u16()) || is_ephemeral_kind(kind.as_u16())))
+    {
         return false;
-    };
-    if kinds.is_empty()
-        || kinds.len() > MAX_FEED_KINDS
-        || kinds.iter().any(|kind| private_kind(kind.as_u16()))
-        || filter.ids.is_some()
+    }
+    if filter.ids.is_some()
         || filter.search.is_some()
         || filter.since.is_some()
         || filter.until.is_some()
@@ -225,12 +241,14 @@ pub fn valid_public_feed_filter(filter: &Filter) -> bool {
     match (&filter.authors, filter.generic_tags.len()) {
         (None, 0) => true,
         (Some(authors), 0) => (1..=MAX_FEED_AUTHORS).contains(&authors.len()),
-        (None, 1) => filter.generic_tags.iter().all(|(tag, values)| {
-            *tag == SingleLetterTag::lowercase(Alphabet::P)
-                && values.len() == 1
-                && kinds
-                    .iter()
-                    .all(|kind| NOTIFICATION_KINDS.contains(&kind.as_u16()))
+        (None, 1) => filter.kinds.as_ref().is_some_and(|kinds| {
+            filter.generic_tags.iter().all(|(tag, values)| {
+                *tag == SingleLetterTag::lowercase(Alphabet::P)
+                    && values.len() == 1
+                    && kinds
+                        .iter()
+                        .all(|kind| NOTIFICATION_KINDS.contains(&kind.as_u16()))
+            })
         }),
         _ => false,
     }
@@ -279,7 +297,7 @@ impl FeedWindow {
 
     #[must_use]
     pub fn accepts(&self, event: &VerifiedEvent) -> bool {
-        !private_peer_event(event)
+        !public_feed_excluded_event(event)
             && !event.as_event().is_expired()
             && PubsubPeerInterest::from_filters(std::slice::from_ref(&self.filter), event)
                 == PubsubPeerInterest::Subscribed

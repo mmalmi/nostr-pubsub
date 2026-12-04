@@ -1,7 +1,7 @@
 import { FipsPubsubInvWantState } from './fips-pubsub-invwant.js';
 import { FeedSync, FeedWindow, publicFeedId, warmFeedId } from './fips-feed-sync.js';
 import { deliverSubscription, inventoryMessage } from './fips-pubsub-client-protocol.js';
-import { privatePeerEvent, validPublicFeedFilter } from './public-peer-source.js';
+import { publicFeedExcludedEvent, validPublicFeedFilter } from './public-peer-source.js';
 import { subscriptionFiltersMatch } from './filter.js';
 import { expired } from './runtime-store.js';
 export class FipsFeedSubscriptions {
@@ -25,7 +25,7 @@ export class FipsFeedSubscriptions {
         this.sync = new FeedSync(send, limits.maxFrameBytes, limits.maxActiveSubscriptions);
     }
     publication(event) {
-        if (privatePeerEvent(event) || expired(event))
+        if (publicFeedExcludedEvent(event) || expired(event))
             return;
         event = this.published.get(event.id) ?? event;
         this.published.set(event.id, event);

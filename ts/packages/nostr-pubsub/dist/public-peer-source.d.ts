@@ -1,20 +1,28 @@
 import type { NostrEventSubscription, QueryEvent } from './event-bus.js';
 import type { RuntimeSource } from './runtime-types.js';
 import { type NostrEvent, type NostrFilter } from './types.js';
-export type PublicPeerFeed = ({
+export type PublicPeerFeed = {
+    type: 'public';
+} | ({
     type: 'latest';
-} | {
+} & {
+    kinds?: readonly number[] | '*';
+}) | ({
     type: 'notifications';
     owner: string;
-} | {
+} & {
+    kinds?: readonly number[];
+}) | ({
     type: 'following';
     owner: string;
     contacts: NostrEvent;
-}) & {
-    kinds?: readonly number[];
-};
+} & {
+    kinds?: readonly number[] | '*';
+});
 type Receive = (record: QueryEvent) => void;
+export declare function ephemeralKind(kind: number): boolean;
 export declare function privatePeerEvent(event: NostrEvent): boolean;
+export declare function publicFeedExcludedEvent(event: NostrEvent): boolean;
 export declare function validPublicFeedFilter(filter: NostrFilter): boolean;
 /** A fixed background feed. Do not derive its configuration or lifetime from the open page. */
 export declare function subscribePublicPeerFeed(source: RuntimeSource, feed: PublicPeerFeed, receive: Receive): Promise<NostrEventSubscription>;

@@ -8,14 +8,21 @@ const maxAuthorBatches = 64;
 function privateKind(kind) {
     return kind === 4 || kind === 13 || kind === 14 || isPrivateRelayEvent({ kind });
 }
+export function ephemeralKind(kind) {
+    return kind >= 20000 && kind < 30000;
+}
 export function privatePeerEvent(event) {
     return privateKind(event.kind) || (event.kind === 37368 && event.tags.some(tag => (tag[0] === 'type' && tag[1] === 'group_roster') || (tag[0] === 'd' && Boolean(tag[1]?.startsWith('group_roster')))));
+}
+export function publicFeedExcludedEvent(event) {
+    return privatePeerEvent(event) || ephemeralKind(event.kind);
 }
 const notificationKinds = [1, 6, 7, 16, 20, 1111, 9735, 30023];
 export function validPublicFeedFilter(filter) {
     const kinds = filter.kinds;
-    if (!kinds?.length || kinds.length > 64 || kinds.some(privateKind))
+    if (kinds !== undefined && (!kinds.length || kinds.length > 64 || kinds.some(kind => !Number.isSafeInteger(kind) || kind < 0 || kind > 65535 || privateKind(kind) || ephemeralKind(kind)))) {
         return false;
+    }
     const keys = Object.keys(filter).filter(key => key !== 'kinds');
     if (!keys.length)
         return true;
@@ -23,22 +30,24 @@ export function validPublicFeedFilter(filter) {
         return false;
     if (keys[0] === 'authors')
         return Boolean(filter.authors?.length && filter.authors.length <= maxAuthorsPerFilter);
-    return keys[0] === '#p' && filter['#p']?.length === 1 && kinds.every(kind => notificationKinds.includes(kind));
+    return keys[0] === '#p' && Boolean(kinds?.length) && filter['#p']?.length === 1 && kinds.every(kind => notificationKinds.includes(kind));
 }
 function feedFilters(feed) {
-    const kinds = [...new Set(feed.kinds ?? [1])].sort((a, b) => a - b);
-    if (!kinds.length || kinds.length > 64 || kinds.some(kind => !Number.isSafeInteger(kind) || kind < 0 ||
-        kind > 65535 || privateKind(kind))) {
+    if (feed.type === 'public')
+        return [{}];
+    const kinds = feed.kinds === '*' ? undefined : [...new Set(feed.kinds ?? [1])].sort((a, b) => a - b);
+    if (kinds !== undefined && (!kinds.length || kinds.length > 64 || kinds.some(kind => !Number.isSafeInteger(kind) || kind < 0 ||
+        kind > 65535 || privateKind(kind) || ephemeralKind(kind)))) {
         throw new RangeError('Choose public event kinds for the peer feed');
     }
     if (feed.type === 'notifications') {
-        if (!/^[0-9a-f]{64}$/.test(feed.owner) || kinds.some(kind => !notificationKinds.includes(kind))) {
+        if (!/^[0-9a-f]{64}$/.test(feed.owner) || !kinds?.length || kinds.some(kind => !notificationKinds.includes(kind))) {
             throw new Error('Notifications require the signed-in account and public notification kinds');
         }
         return [{ kinds, '#p': [feed.owner] }];
     }
     if (feed.type === 'latest')
-        return [{ kinds }];
+        return [kinds ? { kinds } : {}];
     if (feed.type !== 'following')
         throw new Error('Unknown peer feed');
     const contacts = verifyNostrEvent(feed.contacts);
@@ -50,7 +59,8 @@ function feedFilters(feed) {
         throw new RangeError('Public follow list exceeds peer feed capacity');
     const filters = [];
     for (let i = 0; i < authors.length; i += maxAuthorsPerFilter) {
-        filters.push({ kinds, authors: authors.slice(i, i + maxAuthorsPerFilter) });
+        const batch = authors.slice(i, i + maxAuthorsPerFilter);
+        filters.push(kinds ? { kinds, authors: batch } : { authors: batch });
     }
     return filters;
 }
@@ -70,7 +80,7 @@ async function openFilters(source, filters, receive) {
             if (closed)
                 return;
             const event = verifyNostrEvent(record.event);
-            if (privatePeerEvent(event))
+            if (publicFeedExcludedEvent(event))
                 return;
             if (subscriptionFiltersMatch([filter], event) && !expired(event))
                 receive({ ...record, event });
@@ -132,7 +142,7 @@ export async function openPublicPeerFeedSource(source, feed) {
             const feeds = Array.isArray(next) ? next : [next];
             if (feeds.length > 2)
                 throw new Error('Choose at most two account feeds');
-            const owners = new Set(feeds.flatMap(f => f.type === 'latest' ? [] : [f.owner]));
+            const owners = new Set(feeds.flatMap(f => (f.type === 'latest' || f.type === 'public') ? [] : [f.owner]));
             if (owners.size > 1)
                 throw new Error('Peer feeds must belong to one account');
             const nextOwner = [...owners][0];

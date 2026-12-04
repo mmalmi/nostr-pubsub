@@ -64,7 +64,7 @@ export function defaultFipsNostrPubsubClientLimits(): FipsNostrPubsubClientLimit
     maxReplayEvents: 8,
     maxCachedEvents: 256,
     maxFrameBytes: FIPS_NOSTR_PUBSUB_MAX_FRAME_BYTES,
-    maxHops: 4,
+    maxHops: 6,
     receiveBatchSize: 64,
   };
 }

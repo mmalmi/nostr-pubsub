@@ -84,6 +84,8 @@ fn feed_filters_follow_the_typescript_rules() {
         serde_json::to_string(&kinds).unwrap(),
         r#"{"kinds":[7368,30078]}"#
     );
+    assert!(valid_public_feed_filter(&Filter::new()));
+    assert!(valid_public_feed_filter(&Filter::new().author(author)));
     assert!(valid_public_feed_filter(&kinds.clone().author(author)));
     assert!(valid_public_feed_filter(
         &Filter::new()
@@ -91,7 +93,9 @@ fn feed_filters_follow_the_typescript_rules() {
             .pubkey(author)
     ));
     for invalid in [
-        Filter::new(),
+        Filter::new().kinds(Vec::<Kind>::new()),
+        Filter::new().pubkey(author),
+        Filter::new().kind(Kind::Custom(24242)),
         kinds.clone().limit(8),
         kinds.clone().since(Timestamp::from(1)),
         kinds.clone().pubkey(author),
@@ -105,6 +109,30 @@ fn feed_filters_follow_the_typescript_rules() {
     ] {
         assert!(!valid_public_feed_filter(&invalid), "{invalid:?}");
     }
+}
+
+#[test]
+fn wildcard_public_feed_accepts_public_kinds_and_blocks_private_and_ephemeral() {
+    let keys = Keys::generate();
+    let mut window = FeedWindow::new(Filter::new(), 16);
+    for kind in [1, 1311, 30064, 30311, 34235] {
+        window.remember(&event(&keys, kind, "public", Vec::new()));
+    }
+    for blocked in [4, 13, 14, 1059, 1060, 21111, 24133, 24242, 27235] {
+        window.remember(&event(&keys, blocked, "blocked", Vec::new()));
+    }
+    window.remember(&event(
+        &keys,
+        37368,
+        "",
+        vec![Tag::parse(["type", "group_roster"]).unwrap()],
+    ));
+    let kinds: Vec<u16> = window
+        .snapshot()
+        .into_iter()
+        .map(|ev| ev.as_event().kind.as_u16())
+        .collect();
+    assert_eq!(kinds, vec![1, 1311, 30064, 30311, 34235]);
 }
 
 #[test]

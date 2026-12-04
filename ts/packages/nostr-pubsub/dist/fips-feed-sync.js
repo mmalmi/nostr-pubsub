@@ -1,6 +1,6 @@
 import { Reconciliation } from 'nostr-pubsub-reconcile';
 import { subscriptionFiltersMatch } from './filter.js';
-import { privatePeerEvent } from './public-peer-source.js';
+import { publicFeedExcludedEvent } from './public-peer-source.js';
 import { expired } from './runtime-store.js';
 export const warmFeedId = /^wf1-ts-[0-9a-z]{1,12}$/;
 export const publicFeedId = /^[cw]f1-ts-[0-9a-z]{1,12}$/;
@@ -23,7 +23,7 @@ export class FeedWindow {
             this.records.delete(this.records.keys().next().value);
     }
     accepts(event) {
-        return !privatePeerEvent(event) && !expired(event) && subscriptionFiltersMatch([this.filter], event);
+        return !publicFeedExcludedEvent(event) && !expired(event) && subscriptionFiltersMatch([this.filter], event);
     }
     get(id) { return this.records.get(id); }
     snapshot() { return [...this.records.values()].filter(event => this.accepts(event)); }

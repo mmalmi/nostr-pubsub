@@ -9,7 +9,8 @@ use nostr_pubsub::{Filter, PubsubPeerInterest, Result, SourceId, SubscriptionId,
 use crate::client_inner::{ActiveSubscription, ClientInner};
 use crate::feed::{
     FEED_WINDOW_LIMIT, FeedSync, FeedSyncFrame, FeedSyncOutput, FeedWindow, feed_subscription_key,
-    feed_wire_id, is_public_feed_id, is_warm_feed_id, private_peer_event, valid_public_feed_filter,
+    feed_wire_id, is_public_feed_id, is_warm_feed_id, public_feed_excluded_event,
+    valid_public_feed_filter,
 };
 use crate::privacy_roles::ClientRole;
 use crate::provider_behavior::ProviderViolation;
@@ -131,7 +132,7 @@ impl ClientInner {
 
     /// Remember a local publication for feed offers and every feed window.
     pub(super) fn feed_publication(&self, event: &VerifiedEvent) {
-        if private_peer_event(event) || event.as_event().is_expired() {
+        if public_feed_excluded_event(event) || event.as_event().is_expired() {
             return;
         }
         if let Ok(mut subscriptions) = self.subscriptions.lock() {
