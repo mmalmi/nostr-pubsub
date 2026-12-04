@@ -1,26 +1,25 @@
-use super::{Duration, HashMap, HashSet, Instant, PeerIdentity, ServiceRetry, WireTcpOptions};
+use super::{Duration, HashMap, Instant, PeerIdentity, ServiceRetry, WireTcpOptions};
 use fips_tcp::wire::{FIPS_VERSION, Flags, Segment};
 
 // Silent or abandoned public clients release their bounded slot. Expiry
 // aborts every TCP tuple for that identity before the slot can be reused.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
-const MIN_NPUB_CACHE_CAPACITY: usize = 256;
 
 #[derive(Clone, Copy)]
 struct InboundLease {
+    identity: PeerIdentity,
     last_progress: Instant,
     established: bool,
 }
 
 #[derive(Default)]
 pub(super) struct InboundPeers {
-    leases: HashMap<String, InboundLease>,
-    npub_cache: HashMap<[u8; 32], String>,
+    leases: HashMap<[u8; 32], InboundLease>,
 }
 
 impl InboundPeers {
-    pub fn contains(&self, peer: &str) -> bool {
+    pub fn contains(&self, peer: &[u8; 32]) -> bool {
         self.leases.contains_key(peer)
     }
     pub fn is_empty(&self) -> bool {
@@ -29,30 +28,26 @@ impl InboundPeers {
     pub fn len(&self) -> usize {
         self.leases.len()
     }
-    pub fn remove(&mut self, peer: &str) {
+    pub fn remove(&mut self, peer: &[u8; 32]) {
         self.leases.remove(peer);
     }
 
-    pub fn peers(&self) -> impl Iterator<Item = &String> {
-        self.leases.keys()
+    pub fn identities(&self) -> impl Iterator<Item = PeerIdentity> + '_ {
+        self.leases.values().map(|lease| lease.identity)
     }
 
-    pub fn resolve_npub(&mut self, peer: &PeerIdentity) -> &str {
-        let key = peer.pubkey().serialize();
-        if self.npub_cache.len() >= 4096 && !self.npub_cache.contains_key(&key) {
-            self.npub_cache.clear();
-        }
-        self.npub_cache.entry(key).or_insert_with(|| peer.npub())
+    pub fn identity(&self, peer: &[u8; 32]) -> Option<PeerIdentity> {
+        self.leases.get(peer).map(|lease| lease.identity)
     }
 
-    pub fn mark_established(&mut self, peer: &str, now: Instant) {
+    pub fn mark_established(&mut self, peer: &[u8; 32], now: Instant) {
         if let Some(lease) = self.leases.get_mut(peer) {
             lease.established = true;
             lease.last_progress = now;
         }
     }
 
-    pub fn mark_progress(&mut self, peer: &str, now: Instant) {
+    pub fn mark_progress(&mut self, peer: &[u8; 32], now: Instant) {
         if let Some(lease) = self.leases.get_mut(peer) {
             lease.last_progress = now;
         }
@@ -63,7 +58,7 @@ impl InboundPeers {
         &mut self,
         peer: &PeerIdentity,
         bytes: &[u8],
-        selected: &HashMap<String, ServiceRetry>,
+        selected: &HashMap<[u8; 32], (PeerIdentity, ServiceRetry)>,
         options: &WireTcpOptions,
         now: Instant,
     ) -> bool {
@@ -75,55 +70,35 @@ impl InboundPeers {
         &mut self,
         peer: &PeerIdentity,
         bytes: &[u8],
-        selected: &HashMap<String, ServiceRetry>,
+        selected: &HashMap<[u8; 32], (PeerIdentity, ServiceRetry)>,
         options: &WireTcpOptions,
         now: Instant,
-        reject_peer: &mut impl FnMut(&str) -> bool,
+        reject_peer: &mut impl FnMut([u8; 32]) -> bool,
     ) -> bool {
-        self.admit_checked_with_npub(peer, bytes, selected, options, now, reject_peer, &mut |_| {})
+        self.admit_checked_peer(peer, bytes, selected, options, now, reject_peer, &mut |_| {})
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn admit_checked_with_npub(
+    pub fn admit_checked_peer(
         &mut self,
         peer: &PeerIdentity,
         bytes: &[u8],
-        selected: &HashMap<String, ServiceRetry>,
+        selected: &HashMap<[u8; 32], (PeerIdentity, ServiceRetry)>,
         options: &WireTcpOptions,
         now: Instant,
-        reject_peer: &mut impl FnMut(&str) -> bool,
-        on_admitted: &mut impl FnMut(&str),
+        reject_peer: &mut impl FnMut([u8; 32]) -> bool,
+        on_admitted: &mut impl FnMut([u8; 32]),
     ) -> bool {
-        let pubkey = peer.pubkey().serialize();
-        if let Some(identity) = self.npub_cache.get(&pubkey) {
-            if selected.contains_key(identity) {
-                on_admitted(identity);
-                return true;
-            }
-            if reject_peer(identity) {
-                return false;
-            }
-            if self.leases.contains_key(identity) {
-                on_admitted(identity);
-                return true;
-            }
-        }
-        let identity = peer.npub();
-        let cache_limit = options
-            .peer_capacity
-            .saturating_mul(4)
-            .max(MIN_NPUB_CACHE_CAPACITY);
-        if selected.contains_key(&identity) {
-            on_admitted(&identity);
-            self.cache_npub(pubkey, identity, cache_limit);
+        let key = peer.pubkey_bytes();
+        if selected.contains_key(&key) {
+            on_admitted(key);
             return true;
         }
-        if reject_peer(&identity) {
+        if reject_peer(key) {
             return false;
         }
-        if self.leases.contains_key(&identity) {
-            on_admitted(&identity);
-            self.cache_npub(pubkey, identity, cache_limit);
+        if self.leases.contains_key(&key) {
+            on_admitted(key);
             return true;
         }
         if self.len() >= options.inbound_peer_capacity
@@ -132,11 +107,11 @@ impl InboundPeers {
         {
             return false;
         }
-        on_admitted(&identity);
-        self.cache_npub(pubkey, identity.clone(), cache_limit);
+        on_admitted(key);
         self.leases.insert(
-            identity,
+            key,
             InboundLease {
+                identity: peer.canonical(),
                 last_progress: now,
                 established: false,
             },
@@ -144,14 +119,11 @@ impl InboundPeers {
         true
     }
 
-    fn cache_npub(&mut self, pubkey: [u8; 32], identity: String, limit: usize) {
-        if self.npub_cache.len() >= limit && !self.npub_cache.contains_key(&pubkey) {
-            self.npub_cache.clear();
-        }
-        self.npub_cache.insert(pubkey, identity);
-    }
-
-    pub fn retire(&mut self, selected: &HashSet<String>, now: Instant) -> Vec<PeerIdentity> {
+    pub fn retire(
+        &mut self,
+        selected: &HashMap<[u8; 32], PeerIdentity>,
+        now: Instant,
+    ) -> Vec<PeerIdentity> {
         if self.leases.is_empty() {
             return Vec::new();
         }
@@ -166,22 +138,17 @@ impl InboundPeers {
                 } else {
                     HANDSHAKE_TIMEOUT
                 };
-                selected.contains(*peer) || now.duration_since(lease.last_progress) >= timeout
+                selected.contains_key(*peer) || now.duration_since(lease.last_progress) >= timeout
             })
-            .map(|(peer, _)| peer.clone())
+            .map(|(peer, lease)| (*peer, lease.identity))
             .collect::<Vec<_>>();
-        let identities = retired
+        retired
             .into_iter()
-            .filter_map(|peer| {
-                self.leases.remove(&peer);
-                PeerIdentity::from_npub(&peer).ok()
+            .map(|(key, identity)| {
+                self.leases.remove(&key);
+                identity
             })
-            .collect();
-        if self.npub_cache.len() > self.leases.len() + selected.len() + MIN_NPUB_CACHE_CAPACITY {
-            self.npub_cache
-                .retain(|_, npub| self.leases.contains_key(npub) || selected.contains(npub));
-        }
-        identities
+            .collect()
     }
 }
 
@@ -205,12 +172,10 @@ mod tests {
     use fips_tcp::wire::TcpOption;
 
     fn peer(byte: u8) -> PeerIdentity {
-        PeerIdentity::from_npub(
-            &fips_core::Identity::from_secret_bytes(&[byte; 32])
-                .unwrap()
-                .npub(),
-        )
-        .unwrap()
+        fips_core::Identity::from_secret_bytes(&[byte; 32])
+            .unwrap()
+            .peer_identity()
+            .canonical()
     }
     fn syn() -> Segment {
         let mut segment = Segment::new(50_001, crate::FIPS_NOSTR_PUBSUB_SERVICE_PORT, 7);
@@ -283,20 +248,23 @@ mod tests {
         opts.inbound_peer_capacity = 0;
         assert!(!peers.admit(&a, &bytes, &HashMap::new(), &opts, now));
         opts.inbound_peer_capacity = 1;
-        let selected = HashMap::from([(b.npub(), ServiceRetry::default())]);
+        let selected = HashMap::from([(b.pubkey_bytes(), (b, ServiceRetry::default()))]);
         assert!(peers.admit(&a, &bytes, &selected, &opts, now));
         assert!(!peers.admit(&c, &bytes, &selected, &opts, now));
         assert!(peers.admit(&b, &[], &selected, &opts, now));
         assert_eq!(
             peers
-                .retire(&HashSet::from([b.npub()]), now + IDLE_TIMEOUT)
+                .retire(&HashMap::from([(b.pubkey_bytes(), b)]), now + IDLE_TIMEOUT)
                 .len(),
             1
         );
         assert!(peers.admit(&c, &bytes, &selected, &opts, now + IDLE_TIMEOUT));
         assert_eq!(
             peers
-                .retire(&HashSet::from([c.npub(), b.npub()]), now + IDLE_TIMEOUT)
+                .retire(
+                    &HashMap::from([(c.pubkey_bytes(), c), (b.pubkey_bytes(), b)]),
+                    now + IDLE_TIMEOUT
+                )
                 .len(),
             1
         );

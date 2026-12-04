@@ -9,11 +9,11 @@ use crate::privacy_roles::{ClientRole, is_private};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FipsRemotePublication {
     pub event_id: EventId,
-    pub provider: String,
+    pub provider: PeerIdentity,
 }
 
 pub(super) struct PendingPublication {
-    pub(super) providers: HashSet<String>,
+    pub(super) providers: HashSet<[u8; 32]>,
     pub(super) reply: Option<oneshot::Sender<Result<FipsRemotePublication>>>,
 }
 
@@ -82,7 +82,7 @@ impl FipsAnonymousPublisher {
             .insert(
                 event_id,
                 PendingPublication {
-                    providers: peers.iter().map(|peer| peer.npub.clone()).collect(),
+                    providers: peers.iter().map(PeerIdentity::pubkey_bytes).collect(),
                     reply: Some(reply),
                 },
             );
@@ -92,7 +92,7 @@ impl FipsAnonymousPublisher {
             .codec
             .encode_frame(&FipsPubsubWireMessage::publish(event))?;
         for peer in peers {
-            self.client.inner.send_frame(peer.identity, frame.clone())?;
+            self.client.inner.send_frame(peer, frame.clone())?;
         }
         tokio::time::timeout(timeout, response)
             .await
@@ -145,7 +145,7 @@ pub(super) fn validate_envelope(event: &VerifiedEvent) -> Result<()> {
 impl ClientInner {
     pub(super) fn handle_publication_receipt(
         &self,
-        peer: &str,
+        peer: PeerIdentity,
         event_id: EventId,
         accepted: bool,
         message: &str,
@@ -156,7 +156,7 @@ impl ClientInner {
         let Some(operation) = pending.get_mut(&event_id) else {
             return;
         };
-        if !operation.providers.remove(peer) {
+        if !operation.providers.remove(&peer.pubkey_bytes()) {
             return;
         }
         if accepted || operation.providers.is_empty() {
@@ -164,7 +164,7 @@ impl ClientInner {
                 let result = if accepted {
                     Ok(FipsRemotePublication {
                         event_id,
-                        provider: peer.to_owned(),
+                        provider: peer.canonical(),
                     })
                 } else {
                     Err(PubsubError::Storage(format!(
@@ -178,17 +178,18 @@ impl ClientInner {
     }
 
     pub(super) async fn accept_publication(&self, peer: PeerIdentity, event: VerifiedEvent) {
-        let source = EventSource::fips_endpoint(peer.npub());
+        let peer_hex = peer.pubkey_hex();
+        let source = EventSource::fips_endpoint(peer_hex.clone());
         let mut accepted = self.event_is_admitted(&event, &source).await;
         let event_id = event.as_event().id;
         if accepted {
             // Admission is independent of sender subscription state. Inbound
             // anonymous clients are not added to the outgoing provider roster.
-            let _ = self.deliver_local_event(&peer.npub(), None, &event);
+            let _ = self.deliver_local_event(peer.pubkey_bytes(), &peer_hex, None, &event);
             match self.remember_event(event.clone(), source, self.options.max_hops) {
                 Ok(true) => {
                     if let Ok(targets) =
-                        self.peer_delivery_targets(&event, Some(&SourceId::new(peer.npub())))
+                        self.peer_delivery_targets(&event, Some(&SourceId::new(peer_hex)))
                     {
                         let _ = self.send_inventories(targets, &event, self.options.max_hops);
                     }

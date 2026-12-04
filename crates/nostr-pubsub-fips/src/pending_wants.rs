@@ -2,11 +2,13 @@
 
 use std::collections::{HashMap, VecDeque};
 
+use fips_core::PeerIdentity;
+
 use crate::now_ms;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct InventoryProvider {
-    pub(super) peer_npub: String,
+    pub(super) peer: PeerIdentity,
     pub(super) subscription_ids: Vec<String>,
     pub(super) event_kind: u16,
     pub(super) payload_bytes: u32,
@@ -22,10 +24,10 @@ pub(super) struct PendingInventory {
 }
 
 impl PendingInventory {
-    pub(super) fn requested_provider(&self, peer_npub: &str) -> Option<&InventoryProvider> {
+    pub(super) fn requested_provider(&self, peer_key: [u8; 32]) -> Option<&InventoryProvider> {
         std::iter::once(&self.selected)
             .chain(&self.alternatives)
-            .find(|provider| provider.requested && provider.peer_npub == peer_npub)
+            .find(|provider| provider.requested && provider.peer.pubkey_bytes() == peer_key)
     }
 }
 
@@ -69,7 +71,8 @@ impl PendingWants {
     pub(super) fn insert(&mut self, event_id: String, incoming: PendingInventory) -> bool {
         if let Some(pending) = self.entries.get_mut(&event_id) {
             let mut provider = incoming.selected;
-            if provider.peer_npub == pending.selected.peer_npub {
+            let provider_key = provider.peer.pubkey_bytes();
+            if provider_key == pending.selected.peer.pubkey_bytes() {
                 if pending.selected.event_kind != provider.event_kind
                     || pending.selected.payload_bytes != provider.payload_bytes
                 {
@@ -85,7 +88,7 @@ impl PendingWants {
             if let Some(existing) = pending
                 .alternatives
                 .iter_mut()
-                .find(|existing| existing.peer_npub == provider.peer_npub)
+                .find(|existing| existing.peer.pubkey_bytes() == provider_key)
             {
                 if existing.event_kind != provider.event_kind
                     || existing.payload_bytes != provider.payload_bytes
@@ -105,10 +108,11 @@ impl PendingWants {
 
         if self.max_events >= 16 {
             let peer_limit = (self.max_events / 4).max(8);
+            let incoming_key = incoming.selected.peer.pubkey_bytes();
             let peer_count = self
                 .entries
                 .values()
-                .filter(|pending| pending.selected.peer_npub == incoming.selected.peer_npub)
+                .filter(|pending| pending.selected.peer.pubkey_bytes() == incoming_key)
                 .count();
             if peer_count >= peer_limit {
                 return false;
@@ -129,13 +133,13 @@ impl PendingWants {
     pub(super) fn take_matching(
         &mut self,
         event_id: &str,
-        source_npub: &str,
+        source_peer: [u8; 32],
         subscription_id: &str,
         event_kind: u16,
         payload_bytes: u32,
     ) -> Option<u8> {
         let pending = self.entries.get(event_id)?;
-        let provider = pending.requested_provider(source_npub)?;
+        let provider = pending.requested_provider(source_peer)?;
         if !provider
             .subscription_ids
             .iter()
@@ -217,12 +221,12 @@ impl PendingWants {
         batch
     }
 
-    pub(super) fn remove_peer(&mut self, peer_npub: &str) {
+    pub(super) fn remove_peer(&mut self, peer_key: [u8; 32]) {
         self.entries.retain(|_, pending| {
             pending
                 .alternatives
-                .retain(|provider| provider.peer_npub != peer_npub);
-            if pending.selected.peer_npub == peer_npub {
+                .retain(|provider| provider.peer.pubkey_bytes() != peer_key);
+            if pending.selected.peer.pubkey_bytes() == peer_key {
                 let Some(next) = pending.alternatives.pop_front() else {
                     return false;
                 };

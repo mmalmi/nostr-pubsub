@@ -148,7 +148,7 @@ async fn strict_reader_uses_accepting_provider_hint_and_revokes_its_only_path() 
     let reader = FipsPubsubClient::start_anonymous_discovery(
         endpoint.clone(),
         FipsPubsubClientOptions {
-            routed_peers: vec![provider_endpoint.npub().to_owned()],
+            routed_peers: vec![provider_endpoint.identity()],
             max_connected_peers: 1,
             fanout: 1,
             ..Default::default()

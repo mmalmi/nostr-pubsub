@@ -143,6 +143,14 @@ impl PeerReputationPolicies {
 }
 
 impl PeerReputation {
+    /// Construct a peer reputation projection directly from a typed Nostr public key.
+    pub fn new_for_pubkey(
+        local_pubkey: PublicKey,
+        config: PeerReputationConfig,
+    ) -> Result<(Self, PeerReputationPolicies)> {
+        Self::new(&local_pubkey.to_hex(), config)
+    }
+
     pub fn new(
         local_pubkey: &str,
         config: PeerReputationConfig,

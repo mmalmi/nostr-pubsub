@@ -12,8 +12,7 @@ async fn fixture() -> (Arc<FipsEndpoint>, FipsPubsubClient, PeerIdentity) {
     )
     .await
     .unwrap();
-    let peer =
-        PeerIdentity::from_npub(&Identity::from_secret_bytes(&[126; 32]).unwrap().npub()).unwrap();
+    let peer = Identity::from_secret_bytes(&[126; 32]).unwrap().peer_identity();
     (endpoint, client, peer)
 }
 
@@ -25,7 +24,7 @@ fn attach(client: &FipsPubsubClient, subscription: &FipsPubsubSubscription, peer
         .get_mut(&subscription.key)
         .unwrap()
         .peers
-        .insert(peer.npub());
+        .insert(peer.pubkey_bytes(), peer);
 }
 
 async fn deliver(
@@ -95,7 +94,9 @@ async fn pending_delivery_deduplicates_and_precedes_a_racing_new_arrival() {
     for event in &events[..2] {
         deliver(&client, peer, subscription.id(), event).await;
     }
-    client.inner.reset_peer_epoch(&peer.npub());
+    client
+        .inner
+        .reset_peer_epoch(peer.pubkey_bytes(), &peer.pubkey_hex());
     deliver(&client, peer, subscription.id(), &events[1]).await;
 
     // Precisely expose the boundary between taking A from the channel and
@@ -138,7 +139,9 @@ async fn pending_fresh_inventory_keeps_peer_provenance_after_cache_eviction() {
         .inventory_frame(vec![subscription.id().clone()], &pending, 2)
         .unwrap();
     client.inner.handle_frame(peer, &inventory).await;
-    client.inner.reset_peer_epoch(&peer.npub());
+    client
+        .inner
+        .reset_peer_epoch(peer.pubkey_bytes(), &peer.pubkey_hex());
     client.inner.handle_frame(peer, &inventory).await;
     client
         .inner
@@ -160,7 +163,10 @@ async fn pending_fresh_inventory_keeps_peer_provenance_after_cache_eviction() {
     assert_eq!(subscription.try_recv().unwrap().event, first);
     let recovered = subscription.recv().await.unwrap();
     assert_eq!(recovered.event, pending);
-    assert_eq!(recovered.source, EventSource::fips_endpoint(peer.npub()));
+    assert_eq!(
+        recovered.source,
+        EventSource::fips_endpoint(peer.pubkey_hex())
+    );
     assert_eq!(recovered.priority, SOURCE_PRIORITY_FIPS_ENDPOINT);
     assert_eq!(
         subscription.delivery_status(),

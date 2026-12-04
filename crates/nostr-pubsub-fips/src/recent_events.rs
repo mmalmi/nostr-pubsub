@@ -14,7 +14,7 @@ impl crate::ClientInner {
     pub(super) async fn handle_inv(
         &self,
         source_peer: PeerIdentity,
-        source_npub: &str,
+        source_hex: &str,
         inventory: InventoryAdvertisement,
     ) {
         self.inv_frames_received.fetch_add(1, Ordering::Relaxed);
@@ -23,6 +23,7 @@ impl crate::ClientInner {
         {
             return;
         }
+        let source_key = source_peer.pubkey_bytes();
         let event_id = inventory.event_id.to_hex();
         let cached = self
             .recent_events
@@ -30,7 +31,7 @@ impl crate::ClientInner {
             .ok()
             .and_then(|events| events.event(&event_id).cloned());
         if let Some(event) = cached {
-            let source = EventSource::fips_endpoint(source_npub);
+            let source = EventSource::fips_endpoint(source_hex);
             if event.as_event().kind.as_u16() != inventory.event_kind
                 || event_payload_bytes(&event).ok() != Some(inventory.payload_bytes)
                 || !self.event_is_admitted(&event, &source).await
@@ -50,7 +51,7 @@ impl crate::ClientInner {
                     continue;
                 };
                 if active.fresh
-                    && active.peers.contains(source_npub)
+                    && active.peers.contains_key(&source_key)
                     && !active.delivery.contains(&event_id)
                     && PubsubPeerInterest::from_filters(&active.filters, &event)
                         == PubsubPeerInterest::Subscribed
@@ -67,7 +68,7 @@ impl crate::ClientInner {
             }
             return;
         }
-        let Ok(Some(frame)) = self.accept_inventory(source_npub, inventory) else {
+        let Ok(Some(frame)) = self.accept_inventory(source_peer, inventory) else {
             return;
         };
         if self.send_frame(source_peer, frame).is_ok() {
@@ -80,13 +81,13 @@ impl crate::ClientInner {
     // request permits that response to cross the normal observation dedup fence.
     pub(super) fn fresh_response_subscription(
         &self,
-        peer: &str,
+        peer_key: [u8; 32],
         event: &VerifiedEvent,
     ) -> Option<nostr::SubscriptionId> {
         let id = event.as_event().id.to_hex();
         let pending = self.pending_wants.lock().ok()?;
         let request = pending.entries.get(&id)?;
-        let provider = request.requested_provider(peer)?;
+        let provider = request.requested_provider(peer_key)?;
         if provider.event_kind != event.as_event().kind.as_u16()
             || provider.payload_bytes != crate::event_payload_bytes(event).ok()?
         {
@@ -99,7 +100,7 @@ impl crate::ClientInner {
             .find_map(|subscription_id| {
                 let active = subscriptions.get(subscription_id)?;
                 (active.fresh
-                    && active.peers.contains(peer)
+                    && active.peers.contains_key(&peer_key)
                     && !active.delivery.contains(&id)
                     && PubsubPeerInterest::from_filters(&active.filters, event)
                         == PubsubPeerInterest::Subscribed)

@@ -103,13 +103,13 @@ async fn warm_feeds_reconcile_and_announce_only_the_gap_to_their_peers() {
     );
 
     bob_feed
-        .set_feed_peers(Some(vec![a.npub().to_string()]))
+        .set_feed_peers(Some(vec![a.identity()]))
         .await
         .unwrap();
     assert_eq!(received(&mut bob_feed, 3).await, ids(&shared[7..]));
 
     alice_feed
-        .set_feed_peers(Some(vec![b.npub().to_string()]))
+        .set_feed_peers(Some(vec![b.identity()]))
         .await
         .unwrap();
     assert_eq!(received(&mut alice_feed, 1).await, ids(&only_bob));
@@ -142,7 +142,7 @@ async fn a_cold_feed_gets_the_latest_events_and_ordinary_requests_are_unchanged(
     publish_all(&alice, &history).await;
 
     let mut bob_feed = bob
-        .subscribe_feed(drive_feed(), Some(vec![a.npub().to_string()]))
+        .subscribe_feed(drive_feed(), Some(vec![a.identity()]))
         .await
         .unwrap();
     let latest = &history[history.len() - FIPS_NOSTR_PUBSUB_MAX_REPLAY_EVENTS..];

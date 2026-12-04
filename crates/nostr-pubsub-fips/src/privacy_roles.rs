@@ -274,7 +274,7 @@ impl ClientInner {
                 .lock()
                 .map_err(|_| poisoned("pending publication"))?
                 .get(&event.as_event().id)
-                .is_some_and(|pending| pending.providers.contains(&peer.npub())),
+                .is_some_and(|pending| pending.providers.contains(&peer.pubkey_bytes())),
             _ => false,
         };
         if allowed {

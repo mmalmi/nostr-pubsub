@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
@@ -90,7 +90,7 @@ pub struct FipsPubsubClientOptions {
     /// without a direct link. These take priority within `max_connected_peers`.
     /// Transport-restricted clients cannot use routed peers because a routed
     /// path's underlying transports are not exposed by the endpoint API.
-    pub routed_peers: Vec<String>,
+    pub routed_peers: Vec<PeerIdentity>,
     /// Opt in to serving previously unknown authenticated routed clients.
     /// Zero (the default) only admits selected peers. Inbound clients share
     /// `max_connected_peers` and all queue/subscription limits. These slots are
@@ -288,7 +288,7 @@ async fn publish_local_fips_advert(inner: &ClientInner) -> Duration {
     let _ = inner
         .publish(
             event,
-            EventSource::fips_endpoint(inner.endpoint.npub().to_string()),
+            EventSource::fips_endpoint(inner.endpoint.pubkey_hex()),
         )
         .await;
     refresh_after
@@ -462,13 +462,13 @@ impl FipsPubsubClient {
         let routed_peers = client_peers::validate_routed_peers(
             options.routed_peers.clone(),
             options.outbound_peer_capacity(),
-            endpoint.npub(),
+            endpoint.identity(),
             restricted,
         )?;
         let driver = WireTcpDriver::bind_for_role(
             Arc::clone(&endpoint),
             options.wire_tcp_options(),
-            tcp_isn_seed(endpoint.npub()),
+            tcp_isn_seed(endpoint.pubkey_bytes()),
             role.advertises(),
         )
         .await?;
@@ -517,11 +517,11 @@ impl FipsPubsubClient {
     /// subscriptions. The transport applies the bounded roster on its next
     /// poll. Invalid input leaves the previous roster unchanged.
     /// [`Self::options`] continues to describe the initial configuration.
-    pub fn set_routed_peers(&self, peers: Vec<String>) -> Result<()> {
+    pub fn set_routed_peers(&self, peers: Vec<PeerIdentity>) -> Result<()> {
         let peers = client_peers::validate_routed_peers(
             peers,
             self.inner.options.outbound_peer_capacity(),
-            self.inner.endpoint.npub(),
+            self.inner.endpoint.identity(),
             self.inner.peer_transport.is_some() || !self.inner.excluded_peer_transports.is_empty(),
         )?;
         *self
@@ -560,10 +560,13 @@ impl FipsPubsubClient {
     pub async fn subscribe_feed(
         &self,
         filter: Filter,
-        peers: Option<Vec<String>>,
+        peers: Option<Vec<PeerIdentity>>,
     ) -> Result<FipsPubsubSubscription> {
         self.inner
-            .subscribe_feed(filter, peers.map(|peers| peers.into_iter().collect()))
+            .subscribe_feed(
+                filter,
+                peers.map(|peers| peers.into_iter().map(|peer| peer.pubkey_bytes()).collect()),
+            )
             .await
     }
 
@@ -754,9 +757,12 @@ impl FipsPubsubSubscription {
 
     /// For a feed subscription, replace the peers it is sent to. Removed peers
     /// get a `CLOSE`; newly admitted connected peers get the request.
-    pub async fn set_feed_peers(&self, peers: Option<Vec<String>>) -> Result<()> {
+    pub async fn set_feed_peers(&self, peers: Option<Vec<PeerIdentity>>) -> Result<()> {
         self.inner
-            .set_feed_peers(&self.key, peers.map(|peers| peers.into_iter().collect()))
+            .set_feed_peers(
+                &self.key,
+                peers.map(|peers| peers.into_iter().map(|peer| peer.pubkey_bytes()).collect()),
+            )
             .await
     }
 
@@ -833,7 +839,7 @@ fn build_client_inner(
     endpoint: Arc<FipsEndpoint>,
     options: FipsPubsubClientOptions,
     role: privacy_roles::ClientRole,
-    routed_peers: Vec<String>,
+    routed_peers: Vec<PeerIdentity>,
     peer_transport: Option<&'static str>,
     excluded_peer_transports: HashSet<String>,
     policies: FipsPubsubClientPolicies,
@@ -908,14 +914,13 @@ fn build_client_inner(
         )),
         provider_behavior: Mutex::new(provider_behavior::ProviderBehavior::default()),
         pending_wants: Mutex::new(pending_wants),
-        identity_cache: RwLock::new(HashMap::new()),
     });
     Ok((inner, transport_rx, replay_rx))
 }
 
-fn tcp_isn_seed(local_npub: &str) -> u64 {
+fn tcp_isn_seed(local_pubkey: [u8; 32]) -> u64 {
     let mut hasher = DefaultHasher::new();
-    local_npub.hash(&mut hasher);
+    local_pubkey.hash(&mut hasher);
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

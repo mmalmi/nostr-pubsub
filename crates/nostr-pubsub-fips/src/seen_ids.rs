@@ -2,7 +2,7 @@ use std::collections::{HashMap, VecDeque};
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 struct ObservationScope {
-    peer_npub: String,
+    peer: [u8; 32],
     subscription_id: String,
 }
 
@@ -50,19 +50,14 @@ impl ScopedSeenIds {
 
     /// Returns true only for the first observation still inside the bounded
     /// peer/subscription window.
-    pub(super) fn observe(
-        &mut self,
-        peer_npub: &str,
-        subscription_id: &str,
-        event_id: &str,
-    ) -> bool {
-        self.observe_with_match(peer_npub, subscription_id, event_id, false)
+    pub(super) fn observe(&mut self, peer: [u8; 32], subscription_id: &str, event_id: &str) -> bool {
+        self.observe_with_match(peer, subscription_id, event_id, false)
             .first
     }
 
     pub(super) fn observe_response(
         &mut self,
-        peer_npub: &str,
+        peer: [u8; 32],
         wire_subscription: Option<&str>,
         response_subscription: &str,
         event_id: &str,
@@ -74,25 +69,20 @@ impl ScopedSeenIds {
         if let Some(wire) = wire_subscription
             && wire != response_subscription
         {
-            self.observe_with_match(peer_npub, wire, event_id, matched_subscription);
+            self.observe_with_match(peer, wire, event_id, matched_subscription);
         }
-        self.observe_with_match(
-            peer_npub,
-            response_subscription,
-            event_id,
-            matched_subscription,
-        )
+        self.observe_with_match(peer, response_subscription, event_id, matched_subscription)
     }
 
     pub(super) fn observe_with_match(
         &mut self,
-        peer_npub: &str,
+        peer: [u8; 32],
         subscription_id: &str,
         event_id: &str,
         matched_subscription: bool,
     ) -> Observation {
         let scope = ObservationScope {
-            peer_npub: peer_npub.to_string(),
+            peer,
             subscription_id: subscription_id.to_string(),
         };
         let window = self.scopes.entry(scope.clone()).or_default();
@@ -133,15 +123,14 @@ impl ScopedSeenIds {
         }
     }
 
-    pub(super) fn clear_peer(&mut self, peer_npub: &str) {
+    pub(super) fn clear_peer(&mut self, peer: [u8; 32]) {
         let removed = self
             .scopes
-            .extract_if(|scope, _| scope.peer_npub == peer_npub)
+            .extract_if(|scope, _| scope.peer == peer)
             .map(|(_, window)| window.ids.len())
             .sum::<usize>();
         self.total = self.total.saturating_sub(removed);
-        self.global_order
-            .retain(|(scope, _, _)| scope.peer_npub != peer_npub);
+        self.global_order.retain(|(scope, _, _)| scope.peer != peer);
     }
 
     pub(super) fn clear_subscription(&mut self, subscription_id: &str) {

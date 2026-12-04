@@ -17,7 +17,7 @@ struct Fixture {
     peer: PeerIdentity,
     tx: mpsc::Sender<TransportCommand>,
     rx: mpsc::Receiver<TransportCommand>,
-    links: HashMap<String, crate::PeerLinkEpoch>,
+    links: HashMap<[u8; 32], (PeerIdentity, crate::PeerLinkEpoch)>,
 }
 
 impl Fixture {
@@ -57,20 +57,23 @@ impl Fixture {
         let mut receiver = WireTcpDriver::bind(remote.clone(), options(), 122)
             .await
             .unwrap();
-        let peer = PeerIdentity::from_npub(remote.npub()).unwrap();
-        sender.select_peers([remote.npub().to_owned()].into()).await;
+        let peer = remote.identity();
+        let local_peer = local.identity();
+        sender
+            .select_peers(HashMap::from([(peer.pubkey_bytes(), peer)]))
+            .await;
         receiver
-            .select_peers([local.npub().to_owned()].into())
+            .select_peers(HashMap::from([(local_peer.pubkey_bytes(), local_peer)]))
             .await;
         timeout(Duration::from_secs(5), async {
             loop {
-                sender.connect_peer(remote.npub(), now_ms()).await.unwrap();
-                receiver.connect_peer(local.npub(), now_ms()).await.unwrap();
+                sender.connect_peer(peer, now_ms()).await.unwrap();
+                receiver.connect_peer(local_peer, now_ms()).await.unwrap();
                 sender.poll(now_ms()).await.unwrap();
                 receiver.poll(now_ms()).await.unwrap();
                 if let (Some(left), Some(right)) = (
-                    sender.active.get(remote.npub()),
-                    receiver.active.get(local.npub()),
+                    sender.active.get(&peer.pubkey_bytes()),
+                    receiver.active.get(&local_peer.pubkey_bytes()),
                 ) {
                     let (local_port, remote_port) = sender.tcp.ports(*left).unwrap();
                     if receiver.tcp.ports(*right) == Some((remote_port, local_port)) {
@@ -200,6 +203,7 @@ async fn receive_before_drive(driver: &mut WireTcpDriver) -> usize {
 async fn scheduled_service_retry_honors_a_new_provider_cooldown() {
     let mut fixture = Fixture::new(4096, 4096).await;
     let peer = fixture.peer;
+    let peer_key = peer.pubkey_bytes();
     fixture.sender.abort_peer(peer).await.unwrap();
     fixture
         .sender
@@ -208,12 +212,13 @@ async fn scheduled_service_retry_honors_a_new_provider_cooldown() {
     fixture
         .sender
         .selected_peers
-        .get_mut(&peer.npub())
+        .get_mut(&peer_key)
         .unwrap()
+        .1
         .next_attempt_at = Some(Instant::now());
     fixture
         .links
-        .insert(peer.npub(), crate::PeerLinkEpoch::Routed);
+        .insert(peer_key, (peer, crate::PeerLinkEpoch::Routed));
     for _ in 0..3 {
         fixture
             .context
@@ -222,7 +227,7 @@ async fn scheduled_service_retry_honors_a_new_provider_cooldown() {
             .lock()
             .unwrap()
             .record(
-                &peer.npub(),
+                peer_key,
                 crate::provider_behavior::ProviderViolation::MalformedFrame,
                 now_ms(),
             );
@@ -231,7 +236,7 @@ async fn scheduled_service_retry_honors_a_new_provider_cooldown() {
         fixture
             .context
             .inner
-            .peer_is_in_cooldown(&peer.npub(), now_ms())
+            .peer_is_in_cooldown(peer_key, now_ms())
     );
     // The retry timer can win selection before the queued cooldown command.
     crate::client_transport::retry_due_services(
@@ -241,9 +246,9 @@ async fn scheduled_service_retry_honors_a_new_provider_cooldown() {
     )
     .await;
     assert_eq!(connection_count(&fixture.sender), 0);
-    assert!(!fixture.sender.selected_peers.contains_key(&peer.npub()));
-    assert!(!fixture.sender.queues.contains_key(&peer.npub()));
-    assert!(!fixture.links.contains_key(&peer.npub()));
+    assert!(!fixture.sender.selected_peers.contains_key(&peer_key));
+    assert!(!fixture.sender.queues.contains_key(&peer_key));
+    assert!(!fixture.links.contains_key(&peer_key));
     assert_eq!(fixture.sender.next_service_retry_at(), None);
     fixture.close().await;
 }
@@ -272,6 +277,7 @@ async fn raw_client(endpoint: &Arc<FipsEndpoint>, seed: u64) -> FipsTcpEndpoint 
     .unwrap()
 }
 
+#[allow(clippy::too_many_lines)]
 #[tokio::test]
 async fn public_client_close_reclaims_hidden_syn_and_same_turn_request_state() {
     let provider = endpoint(130, Vec::new()).await;
@@ -292,11 +298,13 @@ async fn public_client_close_reclaims_hidden_syn_and_same_turn_request_state() {
     let mut driver = WireTcpDriver::bind(provider.clone(), options(), 130)
         .await
         .unwrap();
-    let provider_peer = PeerIdentity::from_npub(provider.npub()).unwrap();
+    let provider_peer = provider.identity();
     // A configured peer remains admitted while the public slot is recycled.
     let configured = endpoint(131, vec![PeerConfig::new(provider.npub(), "udp", &address)]).await;
+    let configured_peer = configured.identity();
+    let configured_key = configured_peer.pubkey_bytes();
     driver
-        .select_peers([configured.npub().to_owned()].into())
+        .select_peers(HashMap::from([(configured_key, configured_peer)]))
         .await;
     let mut configured_tcp = raw_client(&configured, 131).await;
 
@@ -306,6 +314,8 @@ async fn public_client_close_reclaims_hidden_syn_and_same_turn_request_state() {
             vec![PeerConfig::new(provider.npub(), "udp", &address)],
         )
         .await;
+        let client_peer = client.identity();
+        let client_key = client_peer.pubkey_bytes();
         let mut tcp = raw_client(&client, byte.into()).await;
         let id = tcp.connect(provider_peer, now_ms()).await.unwrap();
         receive_before_drive(&mut driver).await; // SYN
@@ -336,19 +346,18 @@ async fn public_client_close_reclaims_hidden_syn_and_same_turn_request_state() {
         assert_eq!(report.frames.len(), 1);
         assert_eq!(report.newly_connected.len(), 1);
         assert_eq!(report.disconnected.len(), 1);
-        assert_eq!(report.disconnected[0].npub(), client.npub());
+        assert_eq!(report.disconnected[0].pubkey_bytes(), client_key);
         assert_eq!(driver.inbound.len(), 0);
         assert!(
             !driver
                 .connections
                 .values()
-                .any(|connection| connection.peer == client.npub())
+                .any(|connection| connection.peer == client_key)
         );
-        assert!(!driver.active.contains_key(client.npub()));
-        assert!(!driver.inputs.contains_key(client.npub()));
-        assert!(!driver.queues.contains_key(client.npub()));
-        let peer = PeerIdentity::from_npub(client.npub()).unwrap();
-        context.inner.handle_frame(peer, frame).await;
+        assert!(!driver.active.contains_key(&client_key));
+        assert!(!driver.inputs.contains_key(&client_key));
+        assert!(!driver.queues.contains_key(&client_key));
+        context.inner.handle_frame(client_peer, frame).await;
         assert_eq!(context.peer_subscription_count().unwrap(), 1);
         let received = context.delivery_snapshot().req_frames_received;
         crate::client_transport::process_wire_report(&context.inner, &mut driver, report).await;
@@ -368,8 +377,8 @@ async fn public_client_close_reclaims_hidden_syn_and_same_turn_request_state() {
             driver.receive().await.unwrap();
             assert_eq!(configured_tcp.state(id), Some(State::Established));
         }
-        assert!(driver.active.contains_key(configured.npub()));
-        assert!(driver.selected_peers.contains_key(configured.npub()));
+        assert!(driver.active.contains_key(&configured_key));
+        assert!(driver.selected_peers.contains_key(&configured_key));
         drop(tcp);
         client.shutdown().await.unwrap();
     }
@@ -408,8 +417,11 @@ async fn unselected_peer_syn_is_rejected_before_tcp_admission() {
     let mut receiver = WireTcpDriver::bind(remote.clone(), options(), 125)
         .await
         .unwrap();
-    sender.select_peers([remote.npub().to_owned()].into()).await;
-    sender.connect_peer(remote.npub(), now_ms()).await.unwrap();
+    let remote_peer = remote.identity();
+    sender
+        .select_peers(HashMap::from([(remote_peer.pubkey_bytes(), remote_peer)]))
+        .await;
+    sender.connect_peer(remote_peer, now_ms()).await.unwrap();
     let report = timeout(Duration::from_secs(5), async {
         loop {
             tokio::select! {
@@ -484,7 +496,8 @@ async fn ready_output_preserves_byte_budget_and_stops_on_tcp_backpressure() {
         usize::MAX,
     )
     .await;
-    assert_eq!(fixture.sender.queues[&fixture.peer.npub()].bytes, 16);
+    let peer_key = fixture.peer.pubkey_bytes();
+    assert_eq!(fixture.sender.queues[&peer_key].bytes, 16);
     let written = fixture.sender.flush_queues(now_ms(), 0).await.unwrap();
     assert_eq!(written, 8);
     // A receive report and its response flush share one byte budget.
@@ -497,7 +510,7 @@ async fn ready_output_preserves_byte_budget_and_stops_on_tcp_backpressure() {
         written,
     )
     .await;
-    assert_eq!(fixture.sender.queues[&fixture.peer.npub()].bytes, 8);
+    assert_eq!(fixture.sender.queues[&peer_key].bytes, 8);
     fixture.turn(None).await;
     assert!(fixture.sender.queues.is_empty());
     // Withhold sender receive/poll, hence its TCP ACK processing. Fill the
@@ -506,11 +519,11 @@ async fn ready_output_preserves_byte_budget_and_stops_on_tcp_backpressure() {
         fixture.tx.try_send(fixture.send(value)).unwrap();
         fixture.turn(None).await;
     }
-    let pending = fixture.sender.queues[&fixture.peer.npub()].bytes;
+    let pending = fixture.sender.queues[&peer_key].bytes;
     assert_eq!(pending, 16);
     fixture.turn(None).await;
     assert_eq!(
-        fixture.sender.queues[&fixture.peer.npub()].bytes,
+        fixture.sender.queues[&peer_key].bytes,
         pending,
         "zero-byte acceptance returns without draining or spinning"
     );
@@ -524,7 +537,7 @@ async fn ready_output_preserves_byte_budget_and_stops_on_tcp_backpressure() {
         while fixture
             .sender
             .queues
-            .get(&fixture.peer.npub())
+            .get(&peer_key)
             .is_some_and(|queue| queue.bytes == pending)
         {
             fixture.sender.receive().await.unwrap();
@@ -538,6 +551,7 @@ async fn ready_output_preserves_byte_budget_and_stops_on_tcp_backpressure() {
 #[tokio::test]
 async fn coalesced_records_preserve_partial_write_boundaries() {
     let mut fixture = Fixture::new(11, 64).await;
+    let peer_key = fixture.peer.pubkey_bytes();
     for value in 0..3 {
         fixture
             .sender
@@ -545,13 +559,13 @@ async fn coalesced_records_preserve_partial_write_boundaries() {
             .unwrap();
     }
     assert_eq!(fixture.sender.flush_queues(now_ms(), 0).await.unwrap(), 11);
-    let queue = &fixture.sender.queues[&fixture.peer.npub()];
+    let queue = &fixture.sender.queues[&peer_key];
     assert_eq!(queue.bytes, 13);
     assert_eq!(queue.records.front().unwrap().offset, 3);
     assert_eq!(fixture.receive(1).await, vec![vec![0; 4]]);
 
     assert_eq!(fixture.sender.flush_queues(now_ms(), 0).await.unwrap(), 11);
-    let queue = &fixture.sender.queues[&fixture.peer.npub()];
+    let queue = &fixture.sender.queues[&peer_key];
     assert_eq!(queue.bytes, 2);
     assert_eq!(queue.records.front().unwrap().offset, 6);
     assert_eq!(fixture.receive(1).await, vec![vec![1; 4]]);
@@ -642,7 +656,7 @@ async fn bounded_output_continues_then_sleeps_on_a_full_tcp_send_buffer() {
     fixture.sender.queue_frame(fixture.peer, &[2; 4]).unwrap();
     let report = fixture.sender.poll(now_ms()).await.unwrap();
     assert_eq!(report.written_bytes, 0);
-    assert_eq!(fixture.sender.queues[&fixture.peer.npub()].bytes, 8);
+    assert_eq!(fixture.sender.queues[&fixture.peer.pubkey_bytes()].bytes, 8);
     let now = now_ms();
     assert!(
         fixture.sender.next_poll_at(now).unwrap() > now,
@@ -654,18 +668,19 @@ async fn bounded_output_continues_then_sleeps_on_a_full_tcp_send_buffer() {
 #[tokio::test]
 async fn peer_sync_restores_fast_retry_after_a_healthy_idle_connection() {
     let mut fixture = Fixture::new(4096, 4096).await;
-    let peer = fixture.peer.npub();
+    let peer = fixture.peer;
+    let peer_key = peer.pubkey_bytes();
     let old = Instant::now()
         .checked_sub(Duration::from_secs(31))
         .expect("represent stable connection history");
-    let retry = fixture.sender.selected_peers.get_mut(&peer).unwrap();
+    let (_, retry) = fixture.sender.selected_peers.get_mut(&peer_key).unwrap();
     for _ in 0..6 {
         retry.failed(old);
     }
     retry.connected(old);
-    fixture.sender.connect_peer(&peer, now_ms()).await.unwrap();
+    fixture.sender.connect_peer(peer, now_ms()).await.unwrap();
     let now = Instant::now();
-    let retry = fixture.sender.selected_peers.get_mut(&peer).unwrap();
+    let (_, retry) = fixture.sender.selected_peers.get_mut(&peer_key).unwrap();
     retry.failed(now);
     assert_eq!(retry.next_retry_at(), Some(now + SERVICE_RETRY_INTERVAL));
     fixture.close().await;
@@ -674,9 +689,10 @@ async fn peer_sync_restores_fast_retry_after_a_healthy_idle_connection() {
 #[tokio::test]
 async fn ready_command_batch_preserves_send_cooldown_order() {
     let mut fixture = Fixture::new(4096, 4096).await;
-    fixture
-        .links
-        .insert(fixture.peer.npub(), crate::PeerLinkEpoch::Direct(1));
+    fixture.links.insert(
+        fixture.peer.pubkey_bytes(),
+        (fixture.peer, crate::PeerLinkEpoch::Direct(1)),
+    );
     fixture
         .tx
         .try_send(TransportCommand::Cooldown { peer: fixture.peer })
@@ -757,14 +773,18 @@ async fn discovered_inbound_peer_keeps_its_pending_reply_when_selected() {
     let mut receiver = WireTcpDriver::bind(remote.clone(), options(), 149)
         .await
         .unwrap();
-    sender.select_peers([remote.npub().to_owned()].into()).await;
+    let remote_peer = remote.identity();
+    let local_peer = local.identity();
+    sender
+        .select_peers(HashMap::from([(remote_peer.pubkey_bytes(), remote_peer)]))
+        .await;
     timeout(Duration::from_secs(5), async {
         loop {
-            sender.connect_peer(remote.npub(), now_ms()).await.unwrap();
+            sender.connect_peer(remote_peer, now_ms()).await.unwrap();
             sender.poll(now_ms()).await.unwrap();
             receiver.poll(now_ms()).await.unwrap();
-            if sender.active.contains_key(remote.npub())
-                && receiver.active.contains_key(local.npub())
+            if sender.active.contains_key(&remote_peer.pubkey_bytes())
+                && receiver.active.contains_key(&local_peer.pubkey_bytes())
             {
                 break;
             }
@@ -777,16 +797,15 @@ async fn discovered_inbound_peer_keeps_its_pending_reply_when_selected() {
     })
     .await
     .expect("inbound peer establishes its request stream");
-    let peer = PeerIdentity::from_npub(local.npub()).unwrap();
     receiver
-        .queue_frame(peer, b"pending historical reply")
+        .queue_frame(local_peer, b"pending historical reply")
         .unwrap();
     receiver
-        .select_peers([local.npub().to_owned()].into())
+        .select_peers(HashMap::from([(local_peer.pubkey_bytes(), local_peer)]))
         .await;
     // Selection may add local subscriptions, but a reply already owed to this
     // authenticated peer must survive discovery of its advertised service.
-    receiver.connect_peer(local.npub(), now_ms()).await.unwrap();
+    receiver.connect_peer(local_peer, now_ms()).await.unwrap();
     let delivered = timeout(Duration::from_secs(2), async {
         loop {
             sender.poll(now_ms()).await.unwrap();

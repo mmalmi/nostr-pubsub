@@ -16,6 +16,8 @@ mod verified_rating;
 pub use reputation::*;
 pub use verified_rating::{RATING_KIND, parse_verified_rating};
 
+pub const DEFAULT_SOCIAL_GRAPH_ENTRYPOINT_HEX: &str =
+    "4523be58d395b1b196a9b8c82b038b6895cb02b683d0c253a955068dba1facd0";
 pub const DEFAULT_SOCIAL_GRAPH_ENTRYPOINT_NPUB: &str =
     "npub1g53mukxnjkcmr94fhryzkqutdz2ukq4ks0gvy5af25rgmwsl4ngq43drvk";
 pub const DEFAULT_UNKNOWN_FOLLOW_DISTANCE: u32 = 1000;
@@ -415,8 +417,13 @@ struct ServiceReputationKey {
 impl ServiceReputationKey {
     fn new(source_id: impl Into<String>, capability: Option<&str>) -> Self {
         let source_id = source_id.into();
+        let canonical = if is_lower_hex_64(&source_id) {
+            source_id
+        } else {
+            parse_pubkey(&source_id).unwrap_or(source_id)
+        };
         Self {
-            source_id: parse_pubkey(&source_id).unwrap_or(source_id),
+            source_id: canonical,
             capability: capability.map(ToOwned::to_owned),
         }
     }

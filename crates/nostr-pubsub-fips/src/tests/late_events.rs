@@ -11,8 +11,7 @@ async fn full_local_subscription_recovers_requested_event_when_receiver_drains()
     let client = FipsPubsubClient::start(endpoint.clone(), options)
         .await
         .unwrap();
-    let peer =
-        PeerIdentity::from_npub(&Identity::from_secret_bytes(&[120; 32]).unwrap().npub()).unwrap();
+    let peer = Identity::from_secret_bytes(&[120; 32]).unwrap().peer_identity();
     let first = signed_note("fills the local delivery queue");
     let second = signed_note("arrives before the application drains it");
     let mut subscription = client
@@ -26,7 +25,7 @@ async fn full_local_subscription_recovers_requested_event_when_receiver_drains()
         .get_mut(&subscription.key)
         .unwrap()
         .peers
-        .insert(peer.npub());
+        .insert(peer.pubkey_bytes(), peer);
     let id = subscription.id().clone();
     let mut frames = Vec::new();
     for event in [&first, &second] {
@@ -34,7 +33,7 @@ async fn full_local_subscription_recovers_requested_event_when_receiver_drains()
             client
                 .inner
                 .accept_inventory(
-                    &peer.npub(),
+                    peer,
                     crate::client_inner::InventoryAdvertisement {
                         subscription_ids: vec![id.clone()],
                         event_id: event.as_event().id,
@@ -82,8 +81,8 @@ async fn full_local_subscription_recovers_requested_event_when_receiver_drains()
 
     client.inner.handle_frame(peer, &frames[1]).await;
     let after_duplicate = subscription.try_recv();
-    client.inner.reset_peer_epoch(&peer.npub());
-    assert_ne!(client.inner.replay_frames_for_peer(&peer.npub()).len(), 0);
+    client.inner.reset_peer_epoch(peer.pubkey_bytes(), &peer.pubkey_hex());
+    assert_ne!(client.inner.replay_frames_for_peer(peer).len(), 0);
     let inventory = client.inner.inventory_frame(vec![id], &second, 2).unwrap();
     client.inner.handle_frame(peer, &inventory).await;
     client.inner.handle_frame(peer, &frames[1]).await;
@@ -130,9 +129,7 @@ async fn check_delayed_requested_answer(fresh: bool) {
     let client = FipsPubsubClient::start(endpoint.clone(), FipsPubsubClientOptions::default())
         .await
         .unwrap();
-    let peers = [117, 118].map(|seed| {
-        PeerIdentity::from_npub(&Identity::from_secret_bytes(&[seed; 32]).unwrap().npub()).unwrap()
-    });
+    let peers = [117, 118].map(|seed| Identity::from_secret_bytes(&[seed; 32]).unwrap().peer_identity());
     let event = signed_note("delayed original provider response");
     let filters = vec![Filter::new().id(event.as_event().id)];
     let older = if fresh {
@@ -148,7 +145,7 @@ async fn check_delayed_requested_answer(fresh: bool) {
         .get_mut(&subscription.key)
         .unwrap()
         .peers
-        .extend(peers.iter().map(PeerIdentity::npub));
+        .extend(peers.iter().map(|peer| (peer.pubkey_bytes(), *peer)));
     if let Some(older) = &older {
         client
             .inner
@@ -157,13 +154,13 @@ async fn check_delayed_requested_answer(fresh: bool) {
             .get_mut(&older.key)
             .unwrap()
             .peers
-            .extend(peers.iter().map(PeerIdentity::npub));
+            .extend(peers.iter().map(|peer| (peer.pubkey_bytes(), *peer)));
     }
     for (index, peer) in peers.iter().enumerate() {
         let request = client
             .inner
             .accept_inventory(
-                &peer.npub(),
+                *peer,
                 crate::client_inner::InventoryAdvertisement {
                     subscription_ids: vec![SubscriptionId::new(subscription.key.clone())],
                     event_id: event.as_event().id,
@@ -185,7 +182,7 @@ async fn check_delayed_requested_answer(fresh: bool) {
         assert_eq!(
             client
                 .inner
-                .fresh_response_subscription(&peers[0].npub(), &event),
+                .fresh_response_subscription(peers[0].pubkey_bytes(), &event),
             Some(SubscriptionId::new(subscription.key.clone()))
         );
     }
@@ -258,7 +255,7 @@ async fn check_late_answers(remap: bool) {
             .get_mut(&subscription.key)
             .unwrap()
             .peers
-            .insert(peer.npub());
+            .insert(peer.pubkey_bytes(), peer);
         if let Some(older) = &older {
             client
                 .inner
@@ -267,12 +264,12 @@ async fn check_late_answers(remap: bool) {
                 .get_mut(&older.key)
                 .unwrap()
                 .peers
-                .insert(peer.npub());
+                .insert(peer.pubkey_bytes(), peer);
             assert!(
                 client
                     .inner
                     .accept_inventory(
-                        &peer.npub(),
+                        peer,
                         crate::client_inner::InventoryAdvertisement {
                             subscription_ids: vec![SubscriptionId::new(subscription.key.clone())],
                             event_id: event.as_event().id,
@@ -358,7 +355,7 @@ async fn closed_answer_exemption_is_scoped_to_peer_subscription_and_event() {
             .get_mut(&key)
             .unwrap()
             .peers
-            .insert(peer.npub());
+            .insert(peer.pubkey_bytes(), peer);
         let encode = |key, event| {
             client
                 .inner

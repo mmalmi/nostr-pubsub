@@ -191,7 +191,7 @@ async fn anonymous_private_copies_and_retry_use_distinct_sources_with_real_provi
     let reader = FipsPubsubClient::start_receive_only(
         reader_endpoint.clone(),
         FipsPubsubClientOptions {
-            routed_peers: vec![provider_endpoint.npub().into()],
+            routed_peers: vec![provider_endpoint.identity()],
             ..Default::default()
         },
     )
@@ -242,11 +242,11 @@ async fn anonymous_private_copies_and_retry_use_distinct_sources_with_real_provi
         })
         .await
         .expect("current transit must negotiate the requested client role before publication");
-        assert!(sources.insert(endpoint.npub().to_string()));
+        assert!(sources.insert(endpoint.pubkey_bytes()));
         let publisher = FipsAnonymousPublisher::start(
             endpoint.clone(),
             FipsPubsubClientOptions {
-                routed_peers: vec![provider_endpoint.npub().into()],
+                routed_peers: vec![provider_endpoint.identity()],
                 max_connected_peers: 1,
                 fanout: 1,
                 ..Default::default()
@@ -264,7 +264,7 @@ async fn anonymous_private_copies_and_retry_use_distinct_sources_with_real_provi
             .await
             .unwrap();
         assert_eq!(receipt.event_id, event.as_event().id);
-        assert_eq!(receipt.provider, provider_endpoint.npub());
+        assert_eq!(receipt.provider, provider_endpoint.identity());
         assert!(endpoint.routing_status().await.unwrap().client_only);
         assert!(
             provider
@@ -273,7 +273,7 @@ async fn anonymous_private_copies_and_retry_use_distinct_sources_with_real_provi
                 .await
                 .unwrap()
                 .iter()
-                .all(|peer| !sources.contains(&peer.npub)),
+                .all(|peer| !sources.contains(&peer.identity.pubkey_bytes())),
             "inbound senders must never be promoted into provider roster"
         );
         endpoint.shutdown().await.unwrap();
@@ -323,7 +323,7 @@ async fn provider_forwards_and_serves_message_envelopes_with_or_without_a_recipi
     let reader = FipsPubsubClient::start_receive_only(
         reader_endpoint.clone(),
         FipsPubsubClientOptions {
-            routed_peers: vec![provider_endpoint.npub().into()],
+            routed_peers: vec![provider_endpoint.identity()],
             ..Default::default()
         },
     )
@@ -356,7 +356,7 @@ async fn provider_forwards_and_serves_message_envelopes_with_or_without_a_recipi
         let publisher = FipsAnonymousPublisher::start(
             endpoint.clone(),
             FipsPubsubClientOptions {
-                routed_peers: vec![provider_endpoint.npub().into()],
+                routed_peers: vec![provider_endpoint.identity()],
                 max_connected_peers: 1,
                 fanout: 1,
                 ..Default::default()
@@ -395,7 +395,7 @@ async fn provider_forwards_and_serves_message_envelopes_with_or_without_a_recipi
     let late = FipsPubsubClient::start_receive_only(
         late_endpoint.clone(),
         FipsPubsubClientOptions {
-            routed_peers: vec![provider_endpoint.npub().into()],
+            routed_peers: vec![provider_endpoint.identity()],
             ..Default::default()
         },
     )
@@ -529,7 +529,7 @@ async fn old_provider_cache_acceptance_is_not_a_remote_receipt() {
     let publisher = FipsAnonymousPublisher::start(
         endpoint.clone(),
         FipsPubsubClientOptions {
-            routed_peers: vec![provider_endpoint.npub().into()],
+            routed_peers: vec![provider_endpoint.identity()],
             ..Default::default()
         },
     )
@@ -575,7 +575,7 @@ async fn identified_receiver_never_serves_private_req_inventory_or_exact_id_acro
         let receiver = FipsPubsubClient::start_receive_only(
             endpoint.clone(),
             FipsPubsubClientOptions {
-                routed_peers: vec![stranger_endpoint.npub().into()],
+                routed_peers: vec![stranger_endpoint.identity()],
                 ..Default::default()
             },
         )
@@ -591,7 +591,7 @@ async fn identified_receiver_never_serves_private_req_inventory_or_exact_id_acro
         let stranger = FipsPubsubClient::start(
             stranger_endpoint.clone(),
             FipsPubsubClientOptions {
-                routed_peers: vec![endpoint.npub().into()],
+                routed_peers: vec![endpoint.identity()],
                 ..Default::default()
             },
         )
@@ -636,11 +636,16 @@ async fn identified_receiver_never_serves_private_req_inventory_or_exact_id_acro
 #[tokio::test]
 async fn provider_receipt_is_bound_to_event_and_authenticated_peer() {
     let endpoint = udp_endpoint([143; 32], Vec::new()).await;
-    let provider = Identity::from_secret_bytes(&[144; 32]).unwrap().npub();
+    let provider = Identity::from_secret_bytes(&[144; 32])
+        .unwrap()
+        .peer_identity();
+    let unknown = Identity::from_secret_bytes(&[159; 32])
+        .unwrap()
+        .peer_identity();
     let publisher = FipsAnonymousPublisher::start(
         endpoint.clone(),
         FipsPubsubClientOptions {
-            routed_peers: vec![provider.clone()],
+            routed_peers: vec![provider],
             ..Default::default()
         },
     )
@@ -652,23 +657,23 @@ async fn provider_receipt_is_bound_to_event_and_authenticated_peer() {
     publisher.client.inner.publications.lock().unwrap().insert(
         event_id,
         crate::anonymous_publication::PendingPublication {
-            providers: HashSet::from([provider.clone()]),
+            providers: HashSet::from([provider.pubkey_bytes()]),
             reply: Some(reply),
         },
     );
     publisher
         .client
         .inner
-        .handle_publication_receipt("unknown", event_id, true, "");
+        .handle_publication_receipt(unknown, event_id, true, "");
     publisher
         .client
         .inner
-        .handle_publication_receipt(&provider, wrong_id, true, "");
+        .handle_publication_receipt(provider, wrong_id, true, "");
     assert!(response.try_recv().is_err());
     publisher
         .client
         .inner
-        .handle_publication_receipt(&provider, event_id, true, "");
+        .handle_publication_receipt(provider, event_id, true, "");
     assert_eq!(response.await.unwrap().unwrap().provider, provider);
     assert!(
         publisher
@@ -687,7 +692,9 @@ async fn provider_receipt_is_bound_to_event_and_authenticated_peer() {
 async fn anonymous_publisher_cleans_owned_tasks_on_validation_timeout_and_cancellation() {
     for mode in ["validation", "timeout", "cancel"] {
         let endpoint = udp_endpoint([145; 32], Vec::new()).await;
-        let provider = Identity::from_secret_bytes(&[146; 32]).unwrap().npub();
+        let provider = Identity::from_secret_bytes(&[146; 32])
+            .unwrap()
+            .peer_identity();
         let publisher = FipsAnonymousPublisher::start(
             endpoint.clone(),
             FipsPubsubClientOptions {
@@ -859,7 +866,7 @@ async fn receiver_public_author_allowlist_covers_broad_cache_and_restart_exact_i
         let receiver = FipsPubsubClient::start_receive_only_with_public_authors(
             endpoint.clone(),
             FipsPubsubClientOptions {
-                routed_peers: vec![stranger_endpoint.npub().into()],
+                routed_peers: vec![stranger_endpoint.identity()],
                 ..Default::default()
             },
             vec![own.public_key()],
@@ -882,7 +889,7 @@ async fn receiver_public_author_allowlist_covers_broad_cache_and_restart_exact_i
         let stranger = FipsPubsubClient::start(
             stranger_endpoint.clone(),
             FipsPubsubClientOptions {
-                routed_peers: vec![endpoint.npub().into()],
+                routed_peers: vec![endpoint.identity()],
                 ..Default::default()
             },
         )

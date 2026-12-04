@@ -136,7 +136,7 @@ async fn public_fips_adverts_are_default_relayless_multihop_subscriptions() {
     assert_eq!(received.event.as_event().pubkey, author_c);
     assert!(received.event.as_event().content.contains("8.8.8.3:2121"));
     assert_eq!(received.source.kind, EventSourceKind::FipsEndpoint);
-    assert_eq!(received.source.id.as_str(), endpoint_b.npub());
+    assert_eq!(received.source.id.as_str(), endpoint_b.pubkey_hex());
     for endpoint in [&endpoint_a, &endpoint_b, &endpoint_c] {
         assert!(
             endpoint
@@ -179,10 +179,13 @@ async fn peer_capacity_keeps_a_bounded_working_subset_of_a_larger_mesh() {
         .await
         .expect("bounded peers");
     assert_eq!(selected.len(), 1);
-    let selected_endpoint = if selected[0].npub == endpoint_a.npub() {
+    let selected_endpoint = if selected[0].identity.pubkey_bytes() == endpoint_a.pubkey_bytes() {
         &endpoint_a
     } else {
-        assert_eq!(selected[0].npub, endpoint_c.npub());
+        assert_eq!(
+            selected[0].identity.pubkey_bytes(),
+            endpoint_c.pubkey_bytes()
+        );
         &endpoint_c
     };
     let provider = start_client(selected_endpoint).await;
@@ -674,7 +677,7 @@ async fn assert_reopened_announcements_replay(discovery_enabled: bool) {
         .expect("ordinary peer REQ");
     assert_eq!(response.events.len(), 1);
     assert_eq!(response.events[0].event, announcement);
-    assert_eq!(response.events[0].source.id.as_str(), endpoint_a.npub());
+    assert_eq!(response.events[0].source.id.as_str(), endpoint_a.pubkey_hex());
     for endpoint in [&endpoint_a, &endpoint_b] {
         assert_eq!(
             endpoint

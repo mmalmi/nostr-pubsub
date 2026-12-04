@@ -145,7 +145,7 @@ impl FipsPeerfinder {
         }
         bus.publish(
             event,
-            EventSource::fips_endpoint(self.endpoint.npub().to_string()),
+            EventSource::fips_endpoint(self.endpoint.pubkey_hex()),
         )
         .await
         .map(Some)

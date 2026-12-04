@@ -50,25 +50,28 @@ async fn oversized_record_aborts_only_its_stream_and_preserves_other_frames() {
         .unwrap(),
     );
     let mut peers = [74, 75].map(|value| {
-        PeerIdentity::from_npub(&Identity::from_secret_bytes(&[value; 32]).unwrap().npub()).unwrap()
+        Identity::from_secret_bytes(&[value; 32])
+            .unwrap()
+            .peer_identity()
     });
-    peers.sort_by_key(PeerIdentity::npub);
+    peers.sort_by_key(PeerIdentity::pubkey_bytes);
     let [healthy, malformed] = peers;
     let mut driver = WireTcpDriver::bind(endpoint.clone(), options(2), 99)
         .await
         .unwrap();
     driver
-        .select_peers(peers.map(|peer| peer.npub()).into())
+        .select_peers(peers.map(|peer| (peer.pubkey_bytes(), peer)).into())
         .await;
     for peer in peers {
-        driver.connect_peer(&peer.npub(), 0).await.unwrap();
+        let key = peer.pubkey_bytes();
+        driver.connect_peer(peer, 0).await.unwrap();
         let id = driver
             .connections
             .iter()
-            .find(|(_, connection)| connection.peer == peer.npub())
+            .find(|(_, connection)| connection.peer == key)
             .unwrap()
             .0;
-        driver.active.insert(peer.npub(), *id);
+        driver.active.insert(key, *id);
         let mut decoder = RecordDecoder::new(1024);
         decoder
             .push(&if peer == healthy {
@@ -77,15 +80,16 @@ async fn oversized_record_aborts_only_its_stream_and_preserves_other_frames() {
                 u32::MAX.to_be_bytes().to_vec()
             })
             .unwrap();
-        driver.inputs.insert(peer.npub(), decoder);
+        driver.inputs.insert(key, decoder);
     }
-    let malformed_id = driver.active[&malformed.npub()];
+    let malformed_key = malformed.pubkey_bytes();
+    let malformed_id = driver.active[&malformed_key];
     assert_eq!(
         driver.read_active(1).await.unwrap(),
         (vec![(healthy, b"valid".to_vec())], 1)
     );
-    assert!(!driver.inputs.contains_key(&malformed.npub()));
-    assert!(!driver.active.contains_key(&malformed.npub()));
+    assert!(!driver.inputs.contains_key(&malformed_key));
+    assert!(!driver.active.contains_key(&malformed_key));
     assert_eq!(connection_count(&driver), 1);
     assert!(driver.tcp.state(malformed_id).is_none());
     assert_eq!(driver.read_active(2).await.unwrap(), (Vec::new(), 0));
@@ -122,73 +126,76 @@ async fn connection_admission_defers_validation_and_preserves_queued_recovery() 
     let mut driver = WireTcpDriver::bind(endpoint.clone(), options(1), 73)
         .await
         .unwrap();
-    let early =
-        PeerIdentity::from_npub(&Identity::from_secret_bytes(&[72; 32]).unwrap().npub()).unwrap();
-    let late =
-        PeerIdentity::from_npub(&Identity::from_secret_bytes(&[73; 32]).unwrap().npub()).unwrap();
-    driver.select_peers(HashSet::from([early.npub()])).await;
-    driver.connect_peer(&early.npub(), 100).await.unwrap();
+    let early = Identity::from_secret_bytes(&[72; 32])
+        .unwrap()
+        .peer_identity();
+    let late = Identity::from_secret_bytes(&[73; 32])
+        .unwrap()
+        .peer_identity();
+    let deferred = Identity::from_secret_bytes(&[79; 32])
+        .unwrap()
+        .peer_identity();
+    let early_key = early.pubkey_bytes();
+    let late_key = late.pubkey_bytes();
+    let deferred_key = deferred.pubkey_bytes();
+    driver
+        .select_peers(HashMap::from([(early_key, early)]))
+        .await;
+    driver.connect_peer(early, 100).await.unwrap();
     driver.queue_frame(early, b"partly-written").unwrap();
-    let queued = driver.queues.get_mut(&early.npub()).unwrap();
+    let queued = driver.queues.get_mut(&early_key).unwrap();
     queued.records.front_mut().unwrap().offset = 3;
     queued.bytes -= 3;
 
     driver.abort_peer(early).await.unwrap();
-    let queued = driver.queues.get(&early.npub()).unwrap();
+    let queued = driver.queues.get(&early_key).unwrap();
     assert_eq!(queued.records.front().unwrap().offset, 0);
     assert_eq!(queued.bytes, b"partly-written".len() + 4);
 
     // A link refresh keeps queued data and the remaining retry deadline.
-    driver.select_peers(HashSet::from([early.npub()])).await;
-    driver.connect_peer(&early.npub(), u64::MAX).await.unwrap();
+    driver
+        .select_peers(HashMap::from([(early_key, early)]))
+        .await;
+    driver.connect_peer(early, u64::MAX).await.unwrap();
     assert_eq!(connection_count(&driver), 0);
-    driver.connect_peer(&early.npub(), 0).await.unwrap();
+    driver.connect_peer(early, 0).await.unwrap();
     assert_eq!(connection_count(&driver), 0);
     tokio::time::sleep(SERVICE_RETRY_INTERVAL).await;
-    driver.connect_peer(&early.npub(), 0).await.unwrap();
+    driver.connect_peer(early, 0).await.unwrap();
     assert_eq!(connection_count(&driver), 1);
 
     assert_failed_handshake_defers_redial(&mut driver, early).await;
     assert_eq!(
-        driver.queues[&early.npub()].bytes,
+        driver.queues[&early_key].bytes,
         b"partly-written".len() + 4
     );
 
-    driver.select_peers(HashSet::from([late.npub()])).await;
-    assert!(!driver.queues.contains_key(&early.npub()));
+    driver
+        .select_peers(HashMap::from([(late_key, late)]))
+        .await;
+    assert!(!driver.queues.contains_key(&early_key));
     assert!(driver.queue_frame(early, b"delayed old command").is_err());
-    assert!(driver.connect_peer(&early.npub(), 0).await.is_err());
+    assert!(driver.connect_peer(early, 0).await.is_err());
     driver.queue_frame(late, b"replacement request").unwrap();
     assert_eq!(driver.queues.len(), 1);
-    assert!(driver.queues.contains_key(&late.npub()));
+    assert!(driver.queues.contains_key(&late_key));
     assert_eq!(driver.selected_peers.len(), 1);
-    driver.connect_peer(&late.npub(), 1_100).await.unwrap();
+    driver.connect_peer(late, 1_100).await.unwrap();
     assert_eq!(connection_count(&driver), 1);
 
-    // An invalid sentinel makes decoding observable without a counter or
-    // timing assertion: admission must reject/skip it before validation.
-    let invalid = "not-an-npub";
-    let error = driver.connect_peer(invalid, 0).await.unwrap_err();
+    // Admission must reject unselected peers and defer retries before dialing.
+    let error = driver.connect_peer(deferred, 0).await.unwrap_err();
     assert!(error.to_string().contains("no longer selected"));
     driver
-        .select_peers(HashSet::from([invalid.to_owned()]))
+        .select_peers(HashMap::from([(deferred_key, deferred)]))
         .await;
     driver
         .selected_peers
-        .get_mut(invalid)
+        .get_mut(&deferred_key)
         .unwrap()
+        .1
         .next_attempt_at = Some(Instant::now() + SERVICE_RETRY_INTERVAL);
-    driver.connect_peer(invalid, 0).await.unwrap();
-    assert_eq!(connection_count(&driver), 0);
-    driver
-        .selected_peers
-        .insert(invalid.to_owned(), ServiceRetry::default());
-    let error = driver.connect_peer(invalid, 0).await.unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("decode TCP/FIPS Nostr pubsub peer")
-    );
+    driver.connect_peer(deferred, 0).await.unwrap();
     assert_eq!(connection_count(&driver), 0);
     assert!(driver.queues.is_empty());
     drop(driver);
@@ -200,11 +207,13 @@ async fn assert_failed_handshake_defers_redial(driver: &mut WireTcpDriver, peer:
     // TCP's unanswered SYN can outlive the initial service retry deadline.
     // Drive that real timeout, with its old monotonic deadline expired, and
     // verify that peer sync/application sends cannot immediately redial it.
+    let peer_key = peer.pubkey_bytes();
     let expiring = *driver.connections.keys().next().unwrap();
     driver
         .selected_peers
-        .get_mut(&peer.npub())
+        .get_mut(&peer_key)
         .unwrap()
+        .1
         .next_attempt_at = Instant::now().checked_sub(SERVICE_RETRY_INTERVAL);
     for tick in 1..=10 {
         driver.poll(tick * 60_000).await.unwrap();
@@ -214,7 +223,7 @@ async fn assert_failed_handshake_defers_redial(driver: &mut WireTcpDriver, peer:
     }
     assert!(driver.tcp.state(expiring).is_none());
     assert_eq!(connection_count(driver), 0);
-    driver.connect_peer(&peer.npub(), 700_000).await.unwrap();
+    driver.connect_peer(peer, 700_000).await.unwrap();
     assert_eq!(
         connection_count(driver),
         0,
@@ -251,23 +260,23 @@ async fn refresh_active_fast_path_handles_half_open_peers_and_tracks_peer_index(
     let mut driver = WireTcpDriver::bind(endpoint.clone(), options(2), 77)
         .await
         .unwrap();
-    let peer_a =
-        PeerIdentity::from_npub(&Identity::from_secret_bytes(&[78; 32]).unwrap().npub()).unwrap();
-    let npub_a = peer_a.npub();
-    driver.select_peers(HashSet::from([npub_a.clone()])).await;
-    driver.connect_peer(&npub_a, 100).await.unwrap();
+    let peer_a = Identity::from_secret_bytes(&[78; 32])
+        .unwrap()
+        .peer_identity();
+    let key_a = peer_a.pubkey_bytes();
+    driver.select_peers(HashMap::from([(key_a, peer_a)])).await;
+    driver.connect_peer(peer_a, 100).await.unwrap();
 
     assert_eq!(driver.connections.len(), 1);
     assert_eq!(driver.peer_connections.len(), 1);
     assert!(driver.active.is_empty());
-    assert!(driver.has_peer_connection(&npub_a));
+    assert!(driver.has_peer_connection(&key_a));
     // Half-open SynSent connections must still hit the zero-alloc fast path.
     assert!(driver.try_refresh_active_fast_path());
-    assert_eq!(driver.inbound.resolve_npub(&peer_a), npub_a);
 
     driver.abort_peer(peer_a).await.unwrap();
     assert!(driver.peer_connections.is_empty());
-    assert!(!driver.has_peer_connection(&npub_a));
+    assert!(!driver.has_peer_connection(&key_a));
 
     drop(driver);
     endpoint.shutdown().await.unwrap();

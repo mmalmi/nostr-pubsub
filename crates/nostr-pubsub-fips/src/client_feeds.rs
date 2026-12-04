@@ -23,13 +23,13 @@ use crate::{
 /// optionally the only peers it is sent to.
 pub(super) struct FeedSubscription {
     pub(super) window: FeedWindow,
-    pub(super) wire_ids: HashMap<String, String>,
-    opened: HashSet<String>,
-    peers: Option<HashSet<String>>,
+    pub(super) wire_ids: HashMap<[u8; 32], String>,
+    opened: HashSet<[u8; 32]>,
+    peers: Option<HashSet<[u8; 32]>>,
 }
 
 impl FeedSubscription {
-    pub(super) fn new(filter: Filter, peers: Option<HashSet<String>>) -> Self {
+    pub(super) fn new(filter: Filter, peers: Option<HashSet<[u8; 32]>>) -> Self {
         Self {
             window: FeedWindow::new(filter, FEED_WINDOW_LIMIT),
             wire_ids: HashMap::new(),
@@ -38,20 +38,22 @@ impl FeedSubscription {
         }
     }
 
-    pub(super) fn admits(&self, peer: &str) -> bool {
-        self.peers.as_ref().is_none_or(|peers| peers.contains(peer))
+    pub(super) fn admits(&self, peer: [u8; 32]) -> bool {
+        self.peers
+            .as_ref()
+            .is_none_or(|peers| peers.contains(&peer))
     }
 
     /// The request id for `peer`, warm when the window holds events.
-    pub(super) fn request_id(&mut self, key: &str, peer: &str) -> String {
+    pub(super) fn request_id(&mut self, key: &str, peer: [u8; 32]) -> String {
         let id = feed_wire_id(key, !self.window.is_empty());
-        self.wire_ids.insert(peer.to_string(), id.clone());
+        self.wire_ids.insert(peer, id.clone());
         id
     }
 
-    pub(super) fn forget_peer(&mut self, peer: &str) {
-        self.wire_ids.remove(peer);
-        self.opened.remove(peer);
+    pub(super) fn forget_peer(&mut self, peer: [u8; 32]) {
+        self.wire_ids.remove(&peer);
+        self.opened.remove(&peer);
     }
 }
 
@@ -97,7 +99,7 @@ struct RemoteFeed {
 /// synchronization sessions. Lock after `subscriptions`, never before it.
 pub(super) struct FeedState {
     published: EventCache,
-    remote: HashMap<(String, String), RemoteFeed>,
+    remote: HashMap<([u8; 32], String), RemoteFeed>,
     max_remote: usize,
     sync: FeedSync,
 }
@@ -114,10 +116,10 @@ impl FeedState {
         }
     }
 
-    fn disconnect(&mut self, peer: &str) {
-        self.sync.cancel(Some(peer), None, None, false);
+    fn disconnect(&mut self, peer_key: [u8; 32], peer_hex: &str) {
+        self.sync.cancel(Some(peer_hex), None, None, false);
         self.remote
-            .retain(|(remote_peer, _), _| remote_peer != peer);
+            .retain(|(remote_peer, _), _| *remote_peer != peer_key);
     }
 }
 
@@ -150,7 +152,7 @@ impl ClientInner {
     pub(super) fn new_feed_subscription(
         &self,
         filter: &Filter,
-        peers: Option<&HashSet<String>>,
+        peers: Option<&HashSet<[u8; 32]>>,
     ) -> Result<FeedSubscription> {
         if !self.serves_feeds() {
             return Err(invalid_option("public feeds need a full or receiver role"));
@@ -169,7 +171,7 @@ impl ClientInner {
     pub(super) async fn set_feed_peers(
         &self,
         key: &str,
-        peers: Option<HashSet<String>>,
+        peers: Option<HashSet<[u8; 32]>>,
     ) -> Result<()> {
         let connected = self.connected_peers().await?;
         let mut frames = Vec::new();
@@ -190,34 +192,34 @@ impl ClientInner {
             feed.peers = peers;
             let removed = requested
                 .iter()
-                .filter(|peer| !feed.admits(peer))
-                .cloned()
+                .filter(|(peer_key, _)| !feed.admits(**peer_key))
+                .map(|(peer_key, peer)| (*peer_key, *peer))
                 .collect::<Vec<_>>();
-            for peer in removed {
-                requested.remove(&peer);
-                if let Some(id) = feed.wire_ids.get(&peer) {
+            for (peer_key, peer) in removed {
+                requested.remove(&peer_key);
+                if let Some(id) = feed.wire_ids.get(&peer_key) {
                     let close = FipsPubsubWireMessage::close(SubscriptionId::new(id.clone()));
-                    frames.push((peer.clone(), self.codec.encode_frame(&close)?));
+                    frames.push((peer, self.codec.encode_frame(&close)?));
                 }
-                feed.forget_peer(&peer);
+                feed.forget_peer(peer_key);
+                let peer_hex = peer.pubkey_hex();
                 if let Ok(mut feeds) = self.feeds.lock() {
-                    feeds.sync.cancel(Some(&peer), None, Some(key), false);
+                    feeds.sync.cancel(Some(&peer_hex), None, Some(key), false);
                 }
             }
             for peer in connected {
-                if requested.contains(&peer.npub) || !feed.admits(&peer.npub) {
+                let peer_key = peer.pubkey_bytes();
+                if requested.contains_key(&peer_key) || !feed.admits(peer_key) {
                     continue;
                 }
-                let id = feed.request_id(key, &peer.npub);
+                let id = feed.request_id(key, peer_key);
                 let request = FipsPubsubWireMessage::req(SubscriptionId::new(id), filters.clone());
-                frames.push((peer.npub.clone(), self.codec.encode_frame(&request)?));
-                requested.insert(peer.npub);
+                frames.push((peer, self.codec.encode_frame(&request)?));
+                requested.insert(peer_key, peer);
             }
         }
         for (peer, frame) in frames {
-            if let Ok(peer) = PeerIdentity::from_npub(&peer) {
-                let _ = self.send_frame(peer, frame);
-            }
+            let _ = self.send_frame(peer, frame);
         }
         Ok(())
     }
@@ -226,7 +228,7 @@ impl ClientInner {
     /// dropping ids this client never sent that peer.
     pub(super) fn local_feed_ids(
         &self,
-        peer: &str,
+        peer_key: [u8; 32],
         ids: Vec<SubscriptionId>,
     ) -> Vec<SubscriptionId> {
         if !ids.iter().any(|id| is_public_feed_id(id.as_str())) {
@@ -241,7 +243,7 @@ impl ClientInner {
                     return Some(id);
                 };
                 let feed = subscriptions.get(key)?.feed.as_ref()?;
-                (feed.wire_ids.get(peer).map(String::as_str) == Some(id.as_str()))
+                (feed.wire_ids.get(&peer_key).map(String::as_str) == Some(id.as_str()))
                     .then(|| SubscriptionId::new(key))
             })
             .collect()
@@ -257,7 +259,8 @@ impl ClientInner {
         let [filter] = filters else {
             return;
         };
-        let npub = peer.npub();
+        let peer_key = peer.pubkey_bytes();
+        let peer_hex = peer.pubkey_hex();
         let id = subscription_id.to_string();
         if !self.serves_feeds() || !valid_public_feed_filter(filter) {
             return;
@@ -271,8 +274,8 @@ impl ClientInner {
         let Ok(mut feeds) = self.feeds.lock() else {
             return;
         };
-        let key = (npub.clone(), id.clone());
-        let peer_feeds = feeds.remote.keys().filter(|(p, _)| p == &npub).count();
+        let key = (peer_key, id.clone());
+        let peer_feeds = feeds.remote.keys().filter(|(p, _)| *p == peer_key).count();
         if feeds.remote.len() >= feeds.max_remote
             || peer_feeds >= self.options.max_active_subscriptions.saturating_add(1)
             || feeds.remote.contains_key(&key)
@@ -284,14 +287,22 @@ impl ClientInner {
             .lock()
             .map_err(|_| poisoned("FIPS peer subscription state"))
             .and_then(|mut subscriptions| {
-                subscriptions.upsert_filters(SourceId::new(npub.clone()), id.clone(), filters.to_vec())
+                subscriptions.upsert_filters(
+                    SourceId::new(peer_hex.clone()),
+                    id.clone(),
+                    filters.to_vec(),
+                )
             })
         else {
             return;
         };
         if let Some(evicted) = evicted {
-            feeds.remote.remove(&(npub.clone(), evicted.subscription_id.clone()));
-            feeds.sync.cancel(Some(&npub), Some(&evicted.subscription_id), None, true);
+            feeds
+                .remote
+                .remove(&(peer_key, evicted.subscription_id.clone()));
+            feeds
+                .sync
+                .cancel(Some(&peer_hex), Some(&evicted.subscription_id), None, true);
         }
         let mut records = feeds.published.ordered().cloned().collect::<Vec<_>>();
         let (owner, snapshot) =
@@ -325,13 +336,13 @@ impl ClientInner {
         let output = if is_warm_feed_id(&id) && !eligible.is_empty() {
             feeds
                 .sync
-                .offer(&npub, &id, owner.as_deref(), eligible, now_ms())
+                .offer(&peer_hex, &id, owner.as_deref(), eligible, now_ms())
         } else {
             let start = eligible
                 .len()
                 .saturating_sub(self.options.max_replay_events);
             FeedSyncOutput {
-                peer: npub,
+                peer: peer_hex,
                 frames: Vec::new(),
                 finish: Some(crate::feed::FeedSyncFinish {
                     subscription_id: id,
@@ -352,13 +363,14 @@ impl ClientInner {
         if !self.serves_feeds() {
             return;
         }
-        let peer = source.npub();
+        let peer_key = source.pubkey_bytes();
+        let peer_hex = source.pubkey_hex();
         let Ok(mut subscriptions) = self.subscriptions.lock() else {
             return;
         };
         let local = feed_subscription_key(&frame.subscription_id).and_then(|key| {
             let feed = subscriptions.get_mut(key)?.feed.as_mut()?;
-            (feed.wire_ids.get(&peer) == Some(&frame.subscription_id))
+            (feed.wire_ids.get(&peer_key) == Some(&frame.subscription_id))
                 .then(|| (key.to_string(), feed))
         });
         let Ok(mut feeds) = self.feeds.lock() else {
@@ -369,14 +381,16 @@ impl ClientInner {
                 let snapshot = feed.window.snapshot();
                 let opened = &mut feed.opened;
                 feeds.sync.receive(
-                    &peer,
+                    &peer_hex,
                     &frame,
                     Some((Some(&key), snapshot)),
-                    || opened.insert(peer.clone()),
+                    || opened.insert(peer_key),
                     now_ms(),
                 )
             }
-            None => feeds.sync.receive(&peer, &frame, None, || false, now_ms()),
+            None => feeds
+                .sync
+                .receive(&peer_hex, &frame, None, || false, now_ms()),
         };
         drop(feeds);
         drop(subscriptions);
@@ -396,9 +410,10 @@ impl ClientInner {
     }
 
     fn send_feed_output(&self, output: FeedSyncOutput) {
-        let Ok(peer) = PeerIdentity::from_npub(&output.peer) else {
+        let Ok(peer) = PeerIdentity::from_hex(&output.peer) else {
             return;
         };
+        let peer_key = peer.pubkey_bytes();
         for frame in &output.frames {
             if let Ok(frame) = frame.encode() {
                 let _ = self
@@ -419,7 +434,7 @@ impl ClientInner {
             if !exportable(&self.role, &event) {
                 continue;
             }
-            let ids = self.feed_inventory_ids(&output.peer, vec![id.clone()], &event);
+            let ids = self.feed_inventory_ids(peer_key, vec![id.clone()], &event);
             if ids.is_empty() {
                 continue;
             }
@@ -433,7 +448,7 @@ impl ClientInner {
     /// remember the offer so the peer's `WANT` is answered.
     pub(super) fn feed_inventory_ids(
         &self,
-        peer: &str,
+        peer_key: [u8; 32],
         ids: Vec<SubscriptionId>,
         event: &VerifiedEvent,
     ) -> Vec<SubscriptionId> {
@@ -455,7 +470,7 @@ impl ClientInner {
                 if !is_public_feed_id(id.as_str()) {
                     return true;
                 }
-                let Some(feed) = remote.get_mut(&(peer.to_string(), id.to_string())) else {
+                let Some(feed) = remote.get_mut(&(peer_key, id.to_string())) else {
                     return false;
                 };
                 let window = feed
@@ -476,45 +491,50 @@ impl ClientInner {
             .collect()
     }
 
-    pub(super) fn close_remote_feed(&self, peer: &str, subscription_id: &str) {
+    pub(super) fn close_remote_feed(
+        &self,
+        peer_key: [u8; 32],
+        peer_hex: &str,
+        subscription_id: &str,
+    ) {
         if let Ok(mut feeds) = self.feeds.lock() {
             feeds
                 .remote
-                .remove(&(peer.to_string(), subscription_id.to_string()));
+                .remove(&(peer_key, subscription_id.to_string()));
             feeds
                 .sync
-                .cancel(Some(peer), Some(subscription_id), None, true);
+                .cancel(Some(peer_hex), Some(subscription_id), None, true);
         }
     }
 
     /// A feed offer the peer now wants.
     pub(super) fn feed_answer(
         &self,
-        peer: &str,
+        peer_key: [u8; 32],
+        source_id: &SourceId,
         event_id: &EventId,
     ) -> Option<(SubscriptionId, VerifiedEvent)> {
         let feeds = self.feeds.lock().ok()?;
         let subscriptions = self.peer_subscriptions.lock().ok()?;
-        let source_id = SourceId::new(peer);
         feeds.remote.iter().find_map(|((remote_peer, id), feed)| {
             let event = feed.offered.get(event_id)?;
-            (remote_peer == peer
-                && subscriptions.subscription(&source_id, id).is_some()
+            (*remote_peer == peer_key
+                && subscriptions.subscription(source_id, id).is_some()
                 && exportable(&self.role, event))
-                .then(|| (SubscriptionId::new(id.clone()), event.clone()))
+            .then(|| (SubscriptionId::new(id.clone()), event.clone()))
         })
     }
 
-    pub(super) fn forget_feed_peer(&self, peer: &str) {
+    pub(super) fn forget_feed_peer(&self, peer_key: [u8; 32], peer_hex: &str) {
         if let Ok(mut subscriptions) = self.subscriptions.lock() {
             for active in subscriptions.values_mut() {
                 if let Some(feed) = active.feed.as_mut() {
-                    feed.opened.remove(peer);
+                    feed.opened.remove(&peer_key);
                 }
             }
         }
         if let Ok(mut feeds) = self.feeds.lock() {
-            feeds.disconnect(peer);
+            feeds.disconnect(peer_key, peer_hex);
         }
     }
 
@@ -531,11 +551,15 @@ impl ClientInner {
     }
 
     /// The `CLOSE` id each peer knows this subscription by.
-    pub(super) fn close_ids(active: &ActiveSubscription, key: &str, peer: &str) -> String {
+    pub(super) fn close_ids(
+        active: &ActiveSubscription,
+        key: &str,
+        peer_key: [u8; 32],
+    ) -> String {
         active
             .feed
             .as_ref()
-            .and_then(|feed| feed.wire_ids.get(peer).cloned())
+            .and_then(|feed| feed.wire_ids.get(&peer_key).cloned())
             .unwrap_or_else(|| key.to_string())
     }
 }
@@ -544,7 +568,7 @@ impl ClientInner {
     pub(super) async fn subscribe_feed(
         self: &std::sync::Arc<Self>,
         filter: Filter,
-        peers: Option<HashSet<String>>,
+        peers: Option<HashSet<[u8; 32]>>,
     ) -> Result<crate::FipsPubsubSubscription> {
         drop(self.admit()?);
         let mut feed = self.new_feed_subscription(&filter, peers.as_ref())?;
@@ -556,15 +580,16 @@ impl ClientInner {
         let key = format!("ts-{}", base36(sequence));
         let filters = vec![filter];
         let mut frames = Vec::new();
-        let mut requested = HashSet::new();
+        let mut requested = HashMap::new();
         for peer in connected {
-            if !feed.admits(&peer.npub) {
+            let peer_key = peer.pubkey_bytes();
+            if !feed.admits(peer_key) {
                 continue;
             }
-            let id = feed.request_id(&key, &peer.npub);
+            let id = feed.request_id(&key, peer_key);
             let request = FipsPubsubWireMessage::req(SubscriptionId::new(id), filters.clone());
-            frames.push((peer.identity, self.codec.encode_frame(&request)?));
-            requested.insert(peer.npub);
+            frames.push((peer, self.codec.encode_frame(&request)?));
+            requested.insert(peer_key, peer);
         }
         let (sender, receiver) = tokio::sync::mpsc::channel(FEED_WINDOW_LIMIT);
         let delivery = std::sync::Arc::new(crate::local_delivery::LocalDelivery::new(

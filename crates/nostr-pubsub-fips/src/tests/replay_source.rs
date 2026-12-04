@@ -153,7 +153,7 @@ async fn restarted_provider_serves_external_history_beyond_the_hot_window() {
         timeout(Duration::from_secs(5), async {
             while actual.len() < expected.len() {
                 let delivered = received.recv().await.unwrap();
-                assert_eq!(delivered.source, EventSource::fips_endpoint(a.npub()));
+                assert_eq!(delivered.source, EventSource::fips_endpoint(a.pubkey_hex()));
                 actual.insert(delivered.event.as_event().id);
             }
         })
@@ -386,13 +386,13 @@ async fn history_requests_in_one_receive_batch_are_all_queried() {
         active: AtomicUsize::new(0),
     });
     provider.set_replay_source(Some(store)).unwrap();
-    let npub = Keys::generate().public_key().to_bech32().unwrap();
-    let peer = PeerIdentity::from_npub(&npub).unwrap();
+    let peer = PeerIdentity::from_bytes(&Keys::generate().public_key().to_bytes()).unwrap();
+    let peer_hex = peer.pubkey_hex();
     // No await: model three decoded frames in the same receive turn.
     for index in 0..3 {
         provider.inner.handle_req(
             peer,
-            SourceId::new(npub.clone()),
+            SourceId::new(peer_hex.clone()),
             &SubscriptionId::new(format!("batched-{index}")),
             &[Filter::new().kind(Kind::TextNote)],
         );

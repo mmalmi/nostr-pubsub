@@ -64,16 +64,20 @@ pub(super) async fn wait_for_local_link(endpoint: &FipsEndpoint, npub: &str) {
 
 pub(super) async fn wait_for_selected_peers(
     client: &FipsPubsubClient,
-    expected: &[&str],
+    expected: &[PeerIdentity],
 ) -> Vec<ConnectedPeerLink> {
+    let expected_keys = expected
+        .iter()
+        .map(PeerIdentity::pubkey_bytes)
+        .collect::<Vec<_>>();
     timeout(Duration::from_secs(20), async {
         loop {
             let peers = client.inner.connected_peer_links().await.unwrap();
             if peers
                 .iter()
-                .map(|peer| peer.npub.as_str())
+                .map(|peer| peer.identity.pubkey_bytes())
                 .collect::<Vec<_>>()
-                == expected
+                == expected_keys
             {
                 return peers;
             }
@@ -109,8 +113,8 @@ async fn local_service_peers_exchange_events_and_survive_anchor_exit_without_rou
     let filter = Filter::new().kind(Kind::TextNote);
     let mut subscription_a = client_a.subscribe(vec![filter.clone()]).await.unwrap();
     let mut subscription_c = client_c.subscribe(vec![filter]).await.unwrap();
-    wait_for_selected_peers(&client_a, &[c.npub()]).await;
-    wait_for_selected_peers(&client_c, &[a.npub()]).await;
+    wait_for_selected_peers(&client_a, &[c.identity()]).await;
+    wait_for_selected_peers(&client_c, &[a.identity()]).await;
     wait_for_peer_subscription_count(&client_a, 2).await;
     wait_for_peer_subscription_count(&client_c, 2).await;
 
@@ -148,8 +152,8 @@ async fn local_service_peers_exchange_events_and_survive_anchor_exit_without_rou
             wait_for_local_link(&c, a.npub()).await;
             // The same identities are now both direct and advertised. They
             // still consume one slot, with the original subscriptions intact.
-            wait_for_selected_peers(&client_a, &[c.npub()]).await;
-            wait_for_selected_peers(&client_c, &[a.npub()]).await;
+            wait_for_selected_peers(&client_a, &[c.identity()]).await;
+            wait_for_selected_peers(&client_c, &[a.identity()]).await;
             wait_for_peer_subscription_count(&client_a, 2).await;
             wait_for_peer_subscription_count(&client_c, 2).await;
         }
@@ -158,7 +162,7 @@ async fn local_service_peers_exchange_events_and_survive_anchor_exit_without_rou
     client_c.shutdown().await;
     wait_for_selected_peers(&client_a, &[]).await;
     client_c = FipsPubsubClient::start(c.clone(), options).await.unwrap();
-    wait_for_selected_peers(&client_a, &[c.npub()]).await;
+    wait_for_selected_peers(&client_a, &[c.identity()]).await;
     wait_for_peer_subscription_count(&client_c, 2).await;
     let event = signed_note("original subscription after local service restart");
     client_c
@@ -183,23 +187,20 @@ async fn local_service_peers_exchange_events_and_survive_anchor_exit_without_rou
 #[test]
 fn routed_roster_is_validated_bounded_and_canonical() {
     use crate::client_peers::validate_routed_peers;
-    let local = Identity::from_secret_bytes(&[71; 32]).unwrap().npub();
-    let remote = Identity::from_secret_bytes(&[73; 32]).unwrap().npub();
+    let local = Identity::from_secret_bytes(&[71; 32])
+        .unwrap()
+        .peer_identity();
+    let remote = Identity::from_secret_bytes(&[73; 32])
+        .unwrap()
+        .peer_identity();
     assert_eq!(
-        validate_routed_peers(
-            vec![local.clone(), remote.clone(), remote.clone()],
-            3,
-            &local,
-            false
-        )
-        .unwrap(),
-        vec![remote.clone()]
+        validate_routed_peers(vec![local, remote, remote], 3, local, false).unwrap(),
+        vec![remote]
     );
-    assert!(validate_routed_peers(vec![remote.clone()], 0, &local, false).is_err());
-    assert!(validate_routed_peers(vec![remote], 1, &local, true).is_err());
-    assert!(validate_routed_peers(vec!["invalid".into()], 1, &local, false).is_err());
+    assert!(validate_routed_peers(vec![remote], 0, local, false).is_err());
+    assert!(validate_routed_peers(vec![remote], 1, local, true).is_err());
     assert_eq!(
-        validate_routed_peers(vec![], 1, &local, true)
+        validate_routed_peers(vec![], 1, local, true)
             .unwrap()
             .len(),
         0
@@ -267,21 +268,25 @@ pub(super) async fn udp_endpoint_with_role(
 }
 
 async fn check_routed_exchange(a: Arc<FipsEndpoint>, b: Arc<FipsEndpoint>, c: Arc<FipsEndpoint>) {
-    let options = |npub: &str| FipsPubsubClientOptions {
-        routed_peers: vec![npub.to_owned()],
+    let options = |peer: PeerIdentity| FipsPubsubClientOptions {
+        routed_peers: vec![peer],
         max_connected_peers: 1,
         fanout: 1,
         ..Default::default()
     };
-    let client_a = FipsPubsubClient::start(a.clone(), options(c.npub()))
+    let client_a = FipsPubsubClient::start(a.clone(), options(c.identity()))
         .await
         .unwrap();
-    assert!(client_a.set_routed_peers(vec!["invalid".into()]).is_err());
+    assert!(
+        client_a
+            .set_routed_peers(vec![b.identity(), c.identity()])
+            .is_err()
+    );
     assert_eq!(
         client_a.inner.routed_peers.lock().unwrap().as_slice(),
-        &[c.npub()]
+        &[c.identity()]
     );
-    let client_c = FipsPubsubClient::start(c.clone(), options(a.npub()))
+    let client_c = FipsPubsubClient::start(c.clone(), options(a.identity()))
         .await
         .unwrap();
     let filter = Filter::new().kind(Kind::TextNote);
@@ -327,9 +332,7 @@ async fn check_routed_exchange(a: Arc<FipsEndpoint>, b: Arc<FipsEndpoint>, c: Ar
     })
     .await
     .expect("removed identity loses retained subscription state");
-    client_a
-        .set_routed_peers(vec![c.npub().to_owned()])
-        .unwrap();
+    client_a.set_routed_peers(vec![c.identity()]).unwrap();
     wait_for_peer_subscription_count(&client_a, 2).await;
     let event = signed_note("same subscription after roster rejoin");
     client_c
@@ -412,7 +415,7 @@ async fn public_provider_serves_unknown_late_client_through_transit() {
         let reader = FipsPubsubClient::start(
             endpoint.clone(),
             FipsPubsubClientOptions {
-                routed_peers: vec![provider_endpoint.npub().to_owned()],
+                routed_peers: vec![provider_endpoint.identity()],
                 max_connected_peers: 1,
                 fanout: 1,
                 ..Default::default()
@@ -441,7 +444,7 @@ async fn public_provider_serves_unknown_late_client_through_transit() {
                 "public readers must not receive provider subscriptions"
             );
             assert!(provider.inner.routed_peers.lock().unwrap().is_empty());
-            check_inbound_promotion(&reader, &provider, endpoint.npub()).await;
+            check_inbound_promotion(&reader, &provider, endpoint.identity()).await;
         } else {
             assert!(result.is_err(), "default provider must remain closed");
         }
@@ -456,7 +459,7 @@ async fn public_provider_serves_unknown_late_client_through_transit() {
 async fn check_inbound_promotion(
     reader: &FipsPubsubClient,
     provider: &FipsPubsubClient,
-    peer: &str,
+    peer: PeerIdentity,
 ) {
     let client_event = signed_note("already cached before inbound reader becomes selected");
     reader
@@ -470,7 +473,7 @@ async fn check_inbound_promotion(
         .subscribe(vec![Filter::new().id(client_event.as_event().id)])
         .await
         .unwrap();
-    provider.set_routed_peers(vec![peer.to_owned()]).unwrap();
+    provider.set_routed_peers(vec![peer]).unwrap();
     assert_eq!(
         timeout(Duration::from_secs(15), promoted.recv())
             .await

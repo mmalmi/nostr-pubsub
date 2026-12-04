@@ -84,32 +84,29 @@ pub(super) fn select_links(
     let Some(policy) = policy else {
         return Ok(links.into_iter().take(capacity).collect());
     };
+    let by_hex = links
+        .into_iter()
+        .map(|link| (link.identity.pubkey_hex(), link))
+        .collect::<std::collections::HashMap<_, _>>();
     let selected = select_policy_peers(
         policy,
-        links.iter().map(|link| link.npub.clone()),
+        by_hex.keys().cloned(),
         capacity,
         unknown_reserve,
         None,
     )?;
-    let by_identity = links
-        .iter()
-        .map(|link| (link.npub.as_str(), link.link_id))
-        .collect::<std::collections::HashMap<_, _>>();
     Ok(selected
         .into_iter()
-        .filter_map(|npub| {
-            let link_id = *by_identity.get(npub.as_str())?;
-            Some(ConnectedPeerLink { npub, link_id })
-        })
+        .filter_map(|hex| by_hex.get(&hex).copied())
         .collect())
 }
 
 pub(super) fn validate_routed_peers(
-    mut peers: Vec<String>,
+    mut peers: Vec<PeerIdentity>,
     capacity: usize,
-    local_npub: &str,
+    local: PeerIdentity,
     transport_restricted: bool,
-) -> Result<Vec<String>> {
+) -> Result<Vec<PeerIdentity>> {
     if transport_restricted && !peers.is_empty() {
         return Err(invalid_option(
             "routed_peers require an unrestricted FIPS client",
@@ -120,14 +117,13 @@ pub(super) fn validate_routed_peers(
             "routed_peers cannot exceed max_connected_peers",
         ));
     }
-    for npub in &mut peers {
-        *npub = PeerIdentity::from_npub(npub)
-            .map(|peer| peer.npub())
-            .map_err(|error| invalid_option(format!("invalid routed peer: {error}")))?;
+    let local_key = local.pubkey_bytes();
+    for peer in &mut peers {
+        *peer = peer.canonical();
     }
-    peers.retain(|npub| npub != local_npub);
-    peers.sort_unstable();
-    peers.dedup();
+    peers.retain(|peer| peer.pubkey_bytes() != local_key);
+    peers.sort_unstable_by_key(PeerIdentity::pubkey_bytes);
+    peers.dedup_by_key(|peer| peer.pubkey_bytes());
     Ok(peers)
 }
 
@@ -142,30 +138,15 @@ impl ClientInner {
             .endpoint
             .local_instance_advertisements()
             .map_err(|error| storage_error("snapshot local FIPS services", error))?;
-        let local_services = local_instances
-            .iter()
-            .filter(|advert| {
-                advert.npub != self.endpoint.npub()
-                    && advert.capabilities.iter().any(|capability| {
-                        capability.name == FIPS_NOSTR_PUBSUB_CAPABILITY
-                            && capability.fsp_port == Some(FIPS_NOSTR_PUBSUB_SERVICE_PORT)
-                    })
-            })
-            .map(|advert| {
-                (
-                    advert.npub.as_str(),
-                    u64::from_be_bytes(advert.startup_epoch),
-                )
-            })
-            .collect::<std::collections::BTreeMap<_, _>>();
+        let local_services = local_service_entries(&local_instances, self.endpoint.pubkey_bytes());
         let routed = self
             .routed_peers
             .lock()
             .map_err(|_| poisoned("FIPS routed peers"))?;
         let mut peers = routed
             .iter()
-            .map(|npub| ConnectedPeerLink {
-                npub: npub.clone(),
+            .map(|identity| ConnectedPeerLink {
+                identity: *identity,
                 // A routed service session belongs to the destination identity,
                 // independent of changes to its intermediate physical links.
                 link_id: PeerLinkEpoch::Routed,
@@ -180,13 +161,13 @@ impl ClientInner {
         let mut discovered = if unrestricted {
             local_services
                 .iter()
-                .filter(|(npub, _)| {
+                .filter(|(key, _)| {
                     routed
-                        .binary_search_by(|peer| peer.as_str().cmp(npub))
+                        .binary_search_by_key(*key, PeerIdentity::pubkey_bytes)
                         .is_err()
                 })
-                .map(|(npub, epoch)| ConnectedPeerLink {
-                    npub: (*npub).to_owned(),
+                .map(|(_, (identity, epoch))| ConnectedPeerLink {
+                    identity: *identity,
                     // An endpoint restart resets its stream, but changing its
                     // intermediate anchor does not change the service identity.
                     link_id: PeerLinkEpoch::LocalService(*epoch),
@@ -195,10 +176,14 @@ impl ClientInner {
         } else {
             Vec::new()
         };
-        let local_instance_npubs: std::collections::HashSet<&str> = local_instances.iter().map(|advert| advert.npub.as_str()).collect();
+        let local_instance_keys: std::collections::HashSet<[u8; 32]> = local_instances
+            .iter()
+            .map(|advert| advert.identity.pubkey_bytes())
+            .collect();
         let mut direct = snapshot
             .into_iter()
             .filter(|peer| {
+                let peer_key = peer.identity.pubkey_bytes();
                 peer.connected
                     && !self.options.accept_anonymous_publications
                     && self
@@ -208,19 +193,21 @@ impl ClientInner {
                         .transport_type
                         .as_deref()
                         .is_none_or(|transport| !self.excluded_peer_transports.contains(transport))
-                    && routed.binary_search(&peer.npub).is_err()
+                    && routed
+                        .binary_search_by_key(&peer_key, PeerIdentity::pubkey_bytes)
+                        .is_err()
                     // A known local provider must keep advertising this service.
                     // Do not undo a withdrawal by falling back to its direct link.
-                    && (!local_instance_npubs.contains(peer.npub.as_str())
-                        || (!unrestricted && local_services.contains_key(peer.npub.as_str())))
+                    && (!local_instance_keys.contains(&peer_key)
+                        || (!unrestricted && local_services.contains_key(&peer_key)))
             })
             .map(|peer| ConnectedPeerLink {
-                npub: peer.npub,
+                identity: peer.identity.canonical(),
                 link_id: PeerLinkEpoch::Direct(peer.link_id),
             })
             .collect::<Vec<_>>();
-        direct.sort_unstable_by(|left, right| left.npub.cmp(&right.npub));
-        direct.dedup_by(|left, right| left.npub == right.npub);
+        direct.sort_unstable_by_key(|link| link.identity.pubkey_bytes());
+        direct.dedup_by_key(|link| link.identity.pubkey_bytes());
         discovered.extend(direct);
         drop(routed);
         // Never change application-owned endpoint links to enforce pubsub bounds.
@@ -240,4 +227,29 @@ impl ClientInner {
         )?);
         Ok(peers)
     }
+}
+
+fn local_service_entries(
+    adverts: &[fips_core::discovery::local::LocalInstanceAdvertisement],
+    local_key: [u8; 32],
+) -> std::collections::BTreeMap<[u8; 32], (PeerIdentity, u64)> {
+    adverts
+        .iter()
+        .filter(|advert| {
+            advert.identity.pubkey_bytes() != local_key
+                && advert.capabilities.iter().any(|capability| {
+                    capability.name == FIPS_NOSTR_PUBSUB_CAPABILITY
+                        && capability.fsp_port == Some(FIPS_NOSTR_PUBSUB_SERVICE_PORT)
+                })
+        })
+        .map(|advert| {
+            (
+                advert.identity.pubkey_bytes(),
+                (
+                    advert.identity.canonical(),
+                    u64::from_be_bytes(advert.startup_epoch),
+                ),
+            )
+        })
+        .collect()
 }

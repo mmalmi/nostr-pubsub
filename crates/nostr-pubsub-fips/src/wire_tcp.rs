@@ -43,20 +43,22 @@ pub(crate) struct WireTcpReport {
 }
 
 pub(crate) struct WireTcpDriver {
+    // Cached once at bind solely for simultaneous-open stream deduplication
+    // interop with deployed Rust/TS peers (only evaluated when streams.len() > 1).
     local_npub: String,
     // Next outbound attempt per selected peer; failed/short-lived services must
     // not turn the polling timer or application sends into a handshake loop.
-    selected_peers: HashMap<String, ServiceRetry>,
+    selected_peers: HashMap<[u8; 32], (PeerIdentity, ServiceRetry)>,
     inbound: InboundPeers,
     tcp: FipsTcpEndpoint,
     options: WireTcpOptions,
     connections: HashMap<ConnectionId, TrackedConnection>,
-    peer_connections: HashMap<String, Vec<ConnectionId>>,
-    active: HashMap<String, ConnectionId>,
-    queues: HashMap<String, PeerQueue>,
-    inputs: HashMap<String, RecordDecoder>,
-    pending_read_peers: HashSet<String>,
-    pending_active_retries: HashSet<String>,
+    peer_connections: HashMap<[u8; 32], Vec<ConnectionId>>,
+    active: HashMap<[u8; 32], ConnectionId>,
+    queues: HashMap<[u8; 32], PeerQueue>,
+    inputs: HashMap<[u8; 32], RecordDecoder>,
+    pending_read_peers: HashSet<[u8; 32]>,
+    pending_active_retries: HashSet<[u8; 32]>,
     active_state_synced: bool,
     synced_active_len: usize,
     has_close_wait: bool,
@@ -139,32 +141,25 @@ impl WireTcpDriver {
     fn track_connection(
         &mut self,
         id: ConnectionId,
-        peer: String,
         identity: PeerIdentity,
         direction: Direction,
     ) {
         if self.connections.contains_key(&id) {
             return;
         }
-        self.peer_connections
-            .entry(peer.clone())
-            .or_default()
-            .push(id);
+        let peer = identity.pubkey_bytes();
+        self.peer_connections.entry(peer).or_default().push(id);
         self.connections.insert(
             id,
             TrackedConnection {
                 peer,
-                identity,
+                identity: identity.canonical(),
                 direction,
                 is_active: false,
                 is_close_wait: false,
             },
         );
         self.active_state_synced = false;
-    }
-
-    pub(crate) fn resolve_npub(&mut self, peer: &PeerIdentity) -> &str {
-        self.inbound.resolve_npub(peer)
     }
 
     fn untrack_connection(&mut self, id: ConnectionId) {
@@ -178,8 +173,8 @@ impl WireTcpDriver {
         }
     }
 
-    fn untrack_peer_connections(&mut self, peer_npub: &str) -> bool {
-        let Some(ids) = self.peer_connections.remove(peer_npub) else {
+    fn untrack_peer_connections(&mut self, peer: &[u8; 32]) -> bool {
+        let Some(ids) = self.peer_connections.remove(peer) else {
             return false;
         };
         let mut had_any = false;
@@ -189,8 +184,8 @@ impl WireTcpDriver {
         had_any
     }
 
-    fn has_peer_connection(&self, peer_npub: &str) -> bool {
-        self.peer_connections.get(peer_npub).is_some_and(|ids| {
+    fn has_peer_connection(&self, peer: &[u8; 32]) -> bool {
+        self.peer_connections.get(peer).is_some_and(|ids| {
             ids.iter().any(|id| {
                 matches!(
                     self.tcp.state(*id),
@@ -202,108 +197,105 @@ impl WireTcpDriver {
         })
     }
 
-    pub async fn select_peers(&mut self, peers: HashSet<String>) -> Vec<PeerIdentity> {
+    pub async fn select_peers(
+        &mut self,
+        peers: HashMap<[u8; 32], PeerIdentity>,
+    ) -> Vec<PeerIdentity> {
         let retired = self.inbound.retire(&peers, Instant::now());
         for peer in &retired {
-            let npub = self.inbound.resolve_npub(peer).to_owned();
-            if !peers.contains(&npub) {
-                let _ = self.forget_peer_with_npub(*peer, &npub).await;
+            if !peers.contains_key(&peer.pubkey_bytes()) {
+                let _ = self.forget_peer(*peer).await;
             }
         }
         let removed = self
             .selected_peers
-            .keys()
-            .filter(|peer| !peers.contains(*peer))
-            .cloned()
+            .iter()
+            .filter(|(key, _)| !peers.contains_key(*key))
+            .map(|(_, (identity, _))| *identity)
             .collect::<Vec<_>>();
-        self.selected_peers.retain(|peer, _| peers.contains(peer));
+        self.selected_peers.retain(|key, _| peers.contains_key(key));
         self.pending_active_retries
-            .retain(|peer| peers.contains(peer));
-        for peer in peers {
-            if !self.selected_peers.contains_key(&peer) {
-                if self.active.contains_key(&peer) {
-                    self.pending_active_retries.insert(peer.clone());
+            .retain(|key| peers.contains_key(key));
+        for (key, identity) in peers {
+            if !self.selected_peers.contains_key(&key) {
+                if self.active.contains_key(&key) {
+                    self.pending_active_retries.insert(key);
                 }
-                self.selected_peers.insert(peer, ServiceRetry::default());
+                self.selected_peers
+                    .insert(key, (identity.canonical(), ServiceRetry::default()));
             }
         }
-        for peer in removed {
-            if let Ok(identity) = PeerIdentity::from_npub(&peer) {
-                let _ = self.forget_peer_with_npub(identity, &peer).await;
-            }
+        for identity in removed {
+            let _ = self.forget_peer(identity).await;
         }
         retired
     }
 
-    pub fn is_inbound(&self, peer: &str) -> bool {
+    pub fn is_inbound(&self, peer: &[u8; 32]) -> bool {
         self.inbound.contains(peer)
     }
 
-    pub async fn connect_peer(&mut self, peer_npub: &str, now_ms: u64) -> Result<()> {
-        self.ensure_peer_selected(peer_npub)?;
-        if self.has_peer_connection(peer_npub) {
+    pub async fn connect_peer(&mut self, peer: PeerIdentity, now_ms: u64) -> Result<()> {
+        let peer = peer.canonical();
+        let peer_key = peer.pubkey_bytes();
+        self.ensure_peer_selected(&peer_key)?;
+        if self.has_peer_connection(&peer_key) {
             let established = self
                 .active
-                .get(peer_npub)
+                .get(&peer_key)
                 .is_some_and(|id| self.tcp.state(*id) == Some(State::Established));
-            if let Some(retry) = self.selected_peers.get_mut(peer_npub) {
+            if let Some((_, retry)) = self.selected_peers.get_mut(&peer_key) {
                 let now = Instant::now();
                 if established {
                     retry.connected(now);
                     if retry.is_settled_connected(now) {
-                        self.pending_active_retries.remove(peer_npub);
+                        self.pending_active_retries.remove(&peer_key);
                     } else {
-                        self.pending_active_retries.insert(peer_npub.to_owned());
+                        self.pending_active_retries.insert(peer_key);
                     }
                 } else {
                     retry.in_flight();
-                    if self.active.contains_key(peer_npub) {
-                        self.pending_active_retries.insert(peer_npub.to_owned());
+                    if self.active.contains_key(&peer_key) {
+                        self.pending_active_retries.insert(peer_key);
                     }
                 }
             }
             return Ok(());
         }
-        if self.is_inbound(peer_npub) {
+        if self.is_inbound(&peer_key) {
             return Err(storage("Inbound client has no live TCP connection"));
         }
-        if self.selected_peers[peer_npub].is_waiting(Instant::now()) {
+        if self.selected_peers[&peer_key].1.is_waiting(Instant::now()) {
             return Ok(());
         }
-        if let Err(error) = self.ensure_peer_capacity(peer_npub) {
-            self.note_service_failure(peer_npub);
+        if let Err(error) = self.ensure_peer_capacity(&peer_key) {
+            self.note_service_failure(&peer_key);
             return Err(error);
         }
-        let peer = match PeerIdentity::from_npub(peer_npub) {
-            Ok(peer) => peer,
-            Err(error) => {
-                self.note_service_failure(peer_npub);
-                return Err(storage_error("decode TCP/FIPS Nostr pubsub peer", error));
-            }
-        };
         // Retain retry history across failures and link refreshes. Deselection
         // releases it along with the peer's queue; a real connection resets it.
         // Wall-clock adjustments must not bypass or prolong this retry delay.
         self.selected_peers
-            .get_mut(peer_npub)
+            .get_mut(&peer_key)
             .expect("selected peer")
+            .1
             .started(Instant::now());
         let id = match self.tcp.connect(peer, now_ms).await {
             Ok(id) => id,
             Err(error) => {
-                self.note_service_failure(peer_npub);
+                self.note_service_failure(&peer_key);
                 return Err(storage_error("connect TCP/FIPS Nostr pubsub peer", error));
             }
         };
-        self.track_connection(id, peer_npub.to_owned(), peer, Direction::Outbound);
+        self.track_connection(id, peer, Direction::Outbound);
         Ok(())
     }
 
-    fn note_service_failure(&mut self, peer: &str) {
-        if let Some(retry) = self.selected_peers.get_mut(peer) {
+    fn note_service_failure(&mut self, peer: &[u8; 32]) {
+        if let Some((_, retry)) = self.selected_peers.get_mut(peer) {
             retry.failed(Instant::now());
             if self.active.contains_key(peer) {
-                self.pending_active_retries.insert(peer.to_owned());
+                self.pending_active_retries.insert(*peer);
             }
         }
     }
@@ -311,34 +303,34 @@ impl WireTcpDriver {
     pub(crate) fn next_service_retry_at(&self) -> Option<Instant> {
         self.selected_peers
             .values()
-            .filter_map(ServiceRetry::next_retry_at)
+            .filter_map(|(_, retry)| retry.next_retry_at())
             .min()
     }
 
-    pub(crate) fn due_service_peers(&self) -> Vec<String> {
+    pub(crate) fn due_service_peers(&self) -> Vec<PeerIdentity> {
         let now = Instant::now();
         self.selected_peers
-            .iter()
-            .filter_map(|(peer, retry)| {
+            .values()
+            .filter_map(|(identity, retry)| {
                 retry
                     .next_retry_at()
                     .filter(|at| *at <= now)
-                    .map(|_| peer.clone())
+                    .map(|_| *identity)
             })
             .collect()
     }
 
-    pub(crate) fn service_discovered(&mut self, peer: &str) {
+    pub(crate) fn service_discovered(&mut self, peer: &[u8; 32]) {
         if !self.has_peer_connection(peer)
-            && let Some(retry) = self.selected_peers.get_mut(peer)
+            && let Some((_, retry)) = self.selected_peers.get_mut(peer)
         {
             retry.service_discovered(Instant::now());
         }
     }
 
     pub fn queue_frame(&mut self, peer: PeerIdentity, frame: &[u8]) -> Result<()> {
-        let peer_npub = self.inbound.resolve_npub(&peer).to_owned();
-        self.ensure_peer_selected(&peer_npub)?;
+        let peer_key = peer.pubkey_bytes();
+        self.ensure_peer_selected(&peer_key)?;
         if frame.len() > self.options.frame_capacity {
             return Err(storage(format!(
                 "Nostr pubsub frame is {} bytes, maximum is {}",
@@ -347,19 +339,21 @@ impl WireTcpDriver {
             )));
         }
         let record = encode_record(frame)?;
-        let is_new = !self.queues.contains_key(&peer_npub);
+        let is_new = !self.queues.contains_key(&peer_key);
         if is_new && self.queues.len() >= self.options.peer_capacity {
             return Err(storage("TCP/FIPS Nostr pubsub queue peer limit reached"));
         }
-        let queue = self.queues.entry(peer_npub.clone()).or_default();
+        let queue = self.queues.entry(peer_key).or_default();
         if queue.records.len() >= self.options.queue_records_per_peer {
             return Err(storage(format!(
-                "TCP/FIPS Nostr pubsub record queue is full for {peer_npub}"
+                "TCP/FIPS Nostr pubsub record queue is full for {}",
+                peer.pubkey_hex()
             )));
         }
         if queue.bytes.saturating_add(record.len()) > self.options.queue_bytes_per_peer {
             return Err(storage(format!(
-                "TCP/FIPS Nostr pubsub byte queue is full for {peer_npub}"
+                "TCP/FIPS Nostr pubsub byte queue is full for {}",
+                peer.pubkey_hex()
             )));
         }
         queue.bytes = queue.bytes.saturating_add(record.len());
@@ -384,7 +378,7 @@ impl WireTcpDriver {
 
     pub async fn receive_with_filter(
         &mut self,
-        mut reject_peer: impl FnMut(&str) -> bool,
+        mut reject_peer: impl FnMut([u8; 32]) -> bool,
     ) -> Result<WireTcpReport> {
         let selected_peers = &self.selected_peers;
         let inbound = &mut self.inbound;
@@ -394,19 +388,17 @@ impl WireTcpDriver {
         let received = self
             .tcp
             .receive_report_filtered_datagrams_with_clock(crate::now_ms, |peer, bytes| {
-                inbound.admit_checked_with_npub(
+                inbound.admit_checked_peer(
                     peer,
                     bytes,
                     selected_peers,
                     options,
                     Instant::now(),
                     &mut reject_peer,
-                    &mut |admitted_npub| {
-                        if !pending_read_peers.contains(admitted_npub) {
-                            pending_read_peers.insert(admitted_npub.to_owned());
-                        }
-                        if !touched_peers.iter().any(|existing| existing == admitted_npub) {
-                            touched_peers.push(admitted_npub.to_owned());
+                    &mut |admitted_peer| {
+                        pending_read_peers.insert(admitted_peer);
+                        if !touched_peers.contains(&admitted_peer) {
+                            touched_peers.push(admitted_peer);
                         }
                     },
                 )
@@ -430,11 +422,7 @@ impl WireTcpDriver {
     }
 
     pub async fn abort_peer(&mut self, peer: PeerIdentity) -> Result<()> {
-        let peer_npub = self.inbound.resolve_npub(&peer).to_owned();
-        self.abort_peer_with_npub(peer, &peer_npub).await
-    }
-
-    async fn abort_peer_with_npub(&mut self, peer: PeerIdentity, peer_npub: &str) -> Result<()> {
+        let peer_key = peer.pubkey_bytes();
         // Includes SYN-RECEIVED tuples not yet returned by accept(). Otherwise
         // releasing an inbound lease could hide TCP state from our peer cap.
         let result = self
@@ -442,44 +430,41 @@ impl WireTcpDriver {
             .abort_peer(peer)
             .await
             .map_err(|error| storage_error("abort TCP/FIPS Nostr pubsub peer", error));
-        let had_connection = self.untrack_peer_connections(peer_npub);
-        self.active.remove(peer_npub);
-        self.inputs.remove(peer_npub);
-        self.pending_read_peers.remove(peer_npub);
-        self.pending_active_retries.remove(peer_npub);
+        let had_connection = self.untrack_peer_connections(&peer_key);
+        self.active.remove(&peer_key);
+        self.inputs.remove(&peer_key);
+        self.pending_read_peers.remove(&peer_key);
+        self.pending_active_retries.remove(&peer_key);
         self.active_state_synced = false;
         if had_connection {
-            self.note_service_failure(peer_npub);
+            self.note_service_failure(&peer_key);
         }
-        if let Some(queue) = self.queues.get_mut(peer_npub) {
+        if let Some(queue) = self.queues.get_mut(&peer_key) {
             queue.restart();
         }
         result.map(|_| ())
     }
 
     pub async fn forget_peer(&mut self, peer: PeerIdentity) -> Result<()> {
-        let peer_npub = self.inbound.resolve_npub(&peer).to_owned();
-        self.forget_peer_with_npub(peer, &peer_npub).await
-    }
-
-    async fn forget_peer_with_npub(&mut self, peer: PeerIdentity, peer_npub: &str) -> Result<()> {
-        self.selected_peers.remove(peer_npub);
-        self.inbound.remove(peer_npub);
-        self.queues.remove(peer_npub);
-        self.abort_peer_with_npub(peer, peer_npub).await
+        let peer_key = peer.pubkey_bytes();
+        self.selected_peers.remove(&peer_key);
+        self.inbound.remove(&peer_key);
+        self.queues.remove(&peer_key);
+        self.abort_peer(peer).await
     }
 
     pub async fn shutdown(&mut self) -> u64 {
         let peers = self
             .selected_peers
-            .keys()
-            .chain(self.inbound.peers())
-            .chain(self.connections.values().map(|connection| &connection.peer))
-            .filter_map(|peer| PeerIdentity::from_npub(peer).ok().map(|id| (peer.clone(), id)))
+            .values()
+            .map(|(identity, _)| *identity)
+            .chain(self.inbound.identities())
+            .chain(self.connections.values().map(|connection| connection.identity))
+            .map(|identity| (identity.pubkey_bytes(), identity))
             .collect::<HashMap<_, _>>();
         let mut errors = 0;
-        for (peer_npub, peer) in peers {
-            if self.forget_peer_with_npub(peer, &peer_npub).await.is_err() {
+        for peer in peers.into_values() {
+            if self.forget_peer(peer).await.is_err() {
                 errors += 1;
             }
         }
@@ -503,7 +488,7 @@ impl WireTcpDriver {
         &mut self,
         now_ms: u64,
         scan_all_active_reads: bool,
-        touched_peers: Option<&[String]>,
+        touched_peers: Option<&[[u8; 32]]>,
     ) -> Result<WireTcpReport> {
         self.continue_ready = false;
         self.accept_connections().await?;
@@ -522,40 +507,41 @@ impl WireTcpDriver {
             removed_peers.extend(more_removed);
         }
         if newly_connected.len() > 1 {
-            newly_connected.sort_unstable_by_key(|peer| peer.pubkey().serialize());
-            newly_connected.dedup_by_key(|peer| peer.pubkey());
+            newly_connected.sort_unstable_by_key(PeerIdentity::pubkey_bytes);
+            newly_connected.dedup_by_key(|peer| peer.pubkey_bytes());
         }
         let mut disconnected = Vec::new();
         if !self.inbound.is_empty() && (!removed_peers.is_empty() || !newly_connected.is_empty()) {
             let mut seen = HashSet::new();
-            let newly_connected_npubs = newly_connected
-                .iter()
-                .map(|peer| (self.inbound.resolve_npub(peer).to_owned(), Some(*peer)))
-                .collect::<Vec<_>>();
-            for (peer, known_identity) in removed_peers
+            for (peer_key, known_identity) in removed_peers
                 .into_iter()
                 .map(|peer| (peer, None))
-                .chain(newly_connected_npubs)
+                .chain(
+                    newly_connected
+                        .iter()
+                        .map(|peer| (peer.pubkey_bytes(), Some(*peer))),
+                )
             {
-                if self.is_inbound(&peer)
-                    && !self.active.contains_key(&peer)
-                    && seen.insert(peer.clone())
-                    && let Some(identity) =
-                        known_identity.or_else(|| PeerIdentity::from_npub(&peer).ok())
+                if self.is_inbound(&peer_key)
+                    && !self.active.contains_key(&peer_key)
+                    && seen.insert(peer_key)
+                    && let Some(identity) = known_identity
+                        .or_else(|| self.inbound.identity(&peer_key))
+                        .or_else(|| PeerIdentity::from_bytes(&peer_key).ok())
                 {
-                    disconnected.push((peer, identity));
+                    disconnected.push(identity);
                 }
             }
-            for (peer_npub, identity) in &disconnected {
+            for identity in &disconnected {
                 // abort_peer removes all TCP state before sending resets. A failed
                 // reset must not prevent the application from retiring this peer.
-                let _ = self.forget_peer_with_npub(*identity, peer_npub).await;
+                let _ = self.forget_peer(*identity).await;
             }
         }
         Ok(WireTcpReport {
             frames,
             newly_connected,
-            disconnected: disconnected.into_iter().map(|(_, id)| id).collect(),
+            disconnected,
             connected_peers: self.active.len(),
             tcp_datagrams: 0,
             rejected_tcp_datagrams: 0,
@@ -570,7 +556,7 @@ impl WireTcpDriver {
                 .tcp
                 .peer(id)
                 .ok_or_else(|| storage("accepted TCP/FIPS stream has no authenticated peer"))?;
-            let peer = self.inbound.resolve_npub(&peer_identity).to_owned();
+            let peer = peer_identity.pubkey_bytes();
             if self.ensure_peer_capacity(&peer).is_err() {
                 self.tcp
                     .abort(id)
@@ -578,13 +564,13 @@ impl WireTcpDriver {
                     .map_err(|error| storage_error("reject excess TCP/FIPS peer", error))?;
                 continue;
             }
-            self.pending_read_peers.insert(peer.clone());
-            self.track_connection(id, peer, peer_identity, Direction::Inbound);
+            self.pending_read_peers.insert(peer);
+            self.track_connection(id, peer_identity, Direction::Inbound);
         }
         Ok(())
     }
 
-    fn prune_closed_connections(&mut self) -> HashSet<String> {
+    fn prune_closed_connections(&mut self) -> HashSet<[u8; 32]> {
         let mut closed = HashSet::new();
         let closed_ids = self
             .connections
@@ -615,7 +601,8 @@ impl WireTcpDriver {
         let selected_peers = &mut self.selected_peers;
         let tcp = &self.tcp;
         self.pending_active_retries.retain(|peer| {
-            let (Some(id), Some(retry)) = (active.get(peer), selected_peers.get_mut(peer)) else {
+            let (Some(id), Some((_, retry))) = (active.get(peer), selected_peers.get_mut(peer))
+            else {
                 return false;
             };
             if tcp.state(*id) == Some(State::Established) {
@@ -628,7 +615,7 @@ impl WireTcpDriver {
         });
     }
 
-    fn try_refresh_touched_active(&mut self, touched_peers: &[String]) -> bool {
+    fn try_refresh_touched_active(&mut self, touched_peers: &[[u8; 32]]) -> bool {
         if !self.active_state_synced || self.active.len() != self.synced_active_len {
             return false;
         }
@@ -707,8 +694,8 @@ impl WireTcpDriver {
 
     async fn refresh_active_scoped(
         &mut self,
-        touched_peers: Option<&[String]>,
-    ) -> Result<(Vec<PeerIdentity>, Vec<String>)> {
+        touched_peers: Option<&[[u8; 32]]>,
+    ) -> Result<(Vec<PeerIdentity>, Vec<[u8; 32]>)> {
         if let Some(touched_peers) = touched_peers
             && self.try_refresh_touched_active(touched_peers)
         {
@@ -723,15 +710,16 @@ impl WireTcpDriver {
                 self.note_service_failure(&peer);
             }
         }
-        let mut candidates = HashMap::<String, Vec<(ConnectionId, Direction)>>::new();
+        let mut candidates = HashMap::<[u8; 32], (PeerIdentity, Vec<(ConnectionId, Direction)>)>::new();
         for (id, connection) in &self.connections {
             if matches!(
                 self.tcp.state(*id),
                 Some(State::Established | State::CloseWait)
             ) {
                 candidates
-                    .entry(connection.peer.clone())
-                    .or_default()
+                    .entry(connection.peer)
+                    .or_insert_with(|| (connection.identity, Vec::new()))
+                    .1
                     .push((*id, connection.direction));
             }
         }
@@ -740,11 +728,12 @@ impl WireTcpDriver {
         let mut extras = Vec::new();
         let mut next_has_close_wait = false;
         let mut next_pending_retries = HashSet::new();
-        for (peer, mut streams) in candidates {
+        for (peer, (identity, mut streams)) in candidates {
             let selected = if streams.len() == 1 {
                 streams[0].0
             } else {
-                let prefer_outbound = self.local_npub < peer;
+                // Preserve simultaneous-open npub ordering with deployed Rust/TS peers.
+                let prefer_outbound = self.local_npub < identity.npub();
                 streams.sort_by_key(|(id, direction)| {
                     let preferred = matches!(direction, Direction::Outbound) == prefer_outbound;
                     (!preferred, id.get())
@@ -757,15 +746,15 @@ impl WireTcpDriver {
             if state == Some(State::CloseWait) {
                 next_has_close_wait = true;
             }
-            if let Some(retry) = self.selected_peers.get_mut(&peer) {
+            if let Some((_, retry)) = self.selected_peers.get_mut(&peer) {
                 if state == Some(State::Established) {
                     retry.connected(now);
                     if !retry.is_settled_connected(now) {
-                        next_pending_retries.insert(peer.clone());
+                        next_pending_retries.insert(peer);
                     }
                 } else {
                     retry.in_flight();
-                    next_pending_retries.insert(peer.clone());
+                    next_pending_retries.insert(peer);
                 }
             } else if state == Some(State::Established) {
                 self.inbound.mark_established(&peer, now);
@@ -786,8 +775,8 @@ impl WireTcpDriver {
 
     fn apply_active_connections(
         &mut self,
-        next_active: HashMap<String, ConnectionId>,
-    ) -> (Vec<PeerIdentity>, Vec<String>) {
+        next_active: HashMap<[u8; 32], ConnectionId>,
+    ) -> (Vec<PeerIdentity>, Vec<[u8; 32]>) {
         for connection in self.connections.values_mut() {
             connection.is_active = false;
             connection.is_close_wait = false;
@@ -808,32 +797,32 @@ impl WireTcpDriver {
             match next_active.get(peer) {
                 Some(new_id) if new_id == old_id => {}
                 Some(new_id) => {
-                    changed.push(peer.clone());
-                    self.pending_read_peers.insert(peer.clone());
+                    changed.push(*peer);
+                    self.pending_read_peers.insert(*peer);
                     if let Some(identity) = self
                         .connections
                         .get(new_id)
                         .map(|connection| connection.identity)
-                        .or_else(|| PeerIdentity::from_npub(peer).ok())
+                        .or_else(|| PeerIdentity::from_bytes(peer).ok())
                     {
                         newly_connected.push(identity);
                     }
                 }
                 None => {
-                    changed.push(peer.clone());
-                    removed.push(peer.clone());
+                    changed.push(*peer);
+                    removed.push(*peer);
                 }
             }
         }
         for (peer, new_id) in &next_active {
             if !self.active.contains_key(peer) {
-                changed.push(peer.clone());
-                self.pending_read_peers.insert(peer.clone());
+                changed.push(*peer);
+                self.pending_read_peers.insert(*peer);
                 if let Some(identity) = self
                     .connections
                     .get(new_id)
                     .map(|connection| connection.identity)
-                    .or_else(|| PeerIdentity::from_npub(peer).ok())
+                    .or_else(|| PeerIdentity::from_bytes(peer).ok())
                 {
                     newly_connected.push(identity);
                 }
@@ -855,19 +844,17 @@ impl WireTcpDriver {
         Ok((frames, rejected))
     }
 
-    fn collect_read_streams(&mut self, scan_all_active: bool) -> Vec<(String, ConnectionId)> {
+    fn collect_read_streams(&mut self, scan_all_active: bool) -> Vec<([u8; 32], ConnectionId)> {
         let mut streams = if scan_all_active {
             self.pending_read_peers.clear();
             self.active
                 .iter()
-                .map(|(peer, id)| (peer.clone(), *id))
+                .map(|(peer, id)| (*peer, *id))
                 .collect::<Vec<_>>()
         } else {
             let mut candidates = std::mem::take(&mut self.pending_read_peers);
             for peer in self.inputs.keys() {
-                if !candidates.contains(peer) {
-                    candidates.insert(peer.clone());
-                }
+                candidates.insert(*peer);
             }
             candidates
                 .into_iter()
@@ -875,7 +862,7 @@ impl WireTcpDriver {
                 .collect::<Vec<_>>()
         };
         if streams.len() > 1 {
-            streams.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+            streams.sort_unstable_by_key(|(left, _)| *left);
             let offset = self.read_cursor % streams.len();
             streams.rotate_left(offset);
             self.read_cursor = self.read_cursor.wrapping_add(1);
@@ -883,7 +870,7 @@ impl WireTcpDriver {
         streams
     }
 
-    fn take_complete_records(&mut self, peer: &str, max_frames: usize) -> Result<Vec<Vec<u8>>> {
+    fn take_complete_records(&mut self, peer: &[u8; 32], max_frames: usize) -> Result<Vec<Vec<u8>>> {
         let decoded = self
             .inputs
             .get_mut(peer)
@@ -899,7 +886,7 @@ impl WireTcpDriver {
         &mut self,
         now_ms: u64,
         scan_all_active: bool,
-    ) -> Result<(ReceivedFrames, usize, Vec<String>)> {
+    ) -> Result<(ReceivedFrames, usize, Vec<[u8; 32]>)> {
         let streams = self.collect_read_streams(scan_all_active);
         let stream_count = streams.len();
         if stream_count == 0 {
@@ -934,7 +921,7 @@ impl WireTcpDriver {
                         storage("active TCP/FIPS stream has no authenticated peer")
                     })?;
                     let Ok(decoded) = decoded else {
-                        self.abort_peer_with_npub(identity, &peer).await?;
+                        self.abort_peer(identity).await?;
                         aborted_peers.push(peer);
                         rejected += 1;
                         continue 'streams;
@@ -974,7 +961,7 @@ impl WireTcpDriver {
                 budget -= bytes.len();
                 let decoder = self
                     .inputs
-                    .entry(peer.clone())
+                    .entry(peer)
                     .or_insert_with(|| RecordDecoder::new(self.options.frame_capacity));
                 decoder.push(&bytes)?;
                 turns += 1;
@@ -1009,13 +996,13 @@ impl WireTcpDriver {
         let mut streams = if self.queues.len() <= self.active.len() {
             self.queues
                 .keys()
-                .filter_map(|peer| self.active.get(peer).copied().map(|id| (peer.clone(), id)))
+                .filter_map(|peer| self.active.get(peer).copied().map(|id| (*peer, id)))
                 .collect::<Vec<_>>()
         } else {
             self.active
                 .iter()
                 .filter(|(peer, _)| self.queues.contains_key(*peer))
-                .map(|(peer, id)| (peer.clone(), *id))
+                .map(|(peer, id)| (*peer, *id))
                 .collect::<Vec<_>>()
         };
         let stream_count = streams.len();
@@ -1023,7 +1010,7 @@ impl WireTcpDriver {
             return Ok(0);
         }
         if stream_count > 1 {
-            streams.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+            streams.sort_unstable_by_key(|(left, _)| *left);
             let offset = self.write_cursor % stream_count;
             streams.rotate_left(offset);
             self.write_cursor = self.write_cursor.wrapping_add(1);
@@ -1120,7 +1107,7 @@ impl WireTcpDriver {
         Ok(closed_any)
     }
 
-    fn ensure_peer_capacity(&self, peer: &str) -> Result<()> {
+    fn ensure_peer_capacity(&self, peer: &[u8; 32]) -> Result<()> {
         self.ensure_peer_selected(peer)?;
         if !self.peer_connections.contains_key(peer)
             && self.peer_connections.len() >= self.options.peer_capacity
@@ -1133,7 +1120,7 @@ impl WireTcpDriver {
         Ok(())
     }
 
-    fn ensure_peer_selected(&self, peer: &str) -> Result<()> {
+    fn ensure_peer_selected(&self, peer: &[u8; 32]) -> Result<()> {
         if !self.selected_peers.contains_key(peer) && !self.is_inbound(peer) {
             return Err(storage("TCP/FIPS Nostr pubsub peer is no longer selected"));
         }
@@ -1148,7 +1135,7 @@ enum Direction {
 }
 
 struct TrackedConnection {
-    peer: String,
+    peer: [u8; 32],
     identity: PeerIdentity,
     direction: Direction,
     is_active: bool,

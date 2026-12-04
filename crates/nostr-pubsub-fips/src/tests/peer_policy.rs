@@ -72,7 +72,7 @@ async fn reject_inexact_local_services(
 async fn assert_transport_selection(
     receiver: &Arc<FipsEndpoint>,
     options: FipsPubsubClientOptions,
-    provider_npub: &str,
+    provider: PeerIdentity,
 ) {
     let tcp_only = FipsPubsubClient::start_for_transport(receiver.clone(), options.clone(), "tcp")
         .await
@@ -107,7 +107,7 @@ async fn assert_transport_selection(
     let udp_only = FipsPubsubClient::start_for_transport(receiver.clone(), options, "udp")
         .await
         .unwrap();
-    routed::wait_for_selected_peers(&udp_only, &[provider_npub]).await;
+    routed::wait_for_selected_peers(&udp_only, &[provider]).await;
     udp_only.shutdown().await;
 }
 
@@ -147,28 +147,28 @@ async fn local_service_selection_respects_capabilities_policy_capacity_and_resta
         .register_service_receiver_with_capability(capability.clone())
         .await
         .unwrap();
-    let first = wait_for_selected_peers(&client, &[provider.npub()]).await;
+    let first = wait_for_selected_peers(&client, &[provider.identity()]).await;
     policy
         .0
         .write()
         .unwrap()
-        .insert(provider.npub().to_owned(), None);
+        .insert(provider.pubkey_hex(), None);
     wait_for_selected_peers(&client, &[]).await;
-    policy.0.write().unwrap().remove(provider.npub());
-    wait_for_selected_peers(&client, &[provider.npub()]).await;
+    policy.0.write().unwrap().remove(&provider.pubkey_hex());
+    wait_for_selected_peers(&client, &[provider.identity()]).await;
 
     // Explicit routes retain priority over discovery, and a provider known by
     // all three routes still occupies exactly one slot.
-    client
-        .set_routed_peers(vec![provider.npub().to_owned()])
-        .unwrap();
-    let selected = wait_for_selected_peers(&client, &[provider.npub()]).await;
+    client.set_routed_peers(vec![provider.identity()]).unwrap();
+    let selected = wait_for_selected_peers(&client, &[provider.identity()]).await;
     assert_eq!(selected[0].link_id, crate::PeerLinkEpoch::Routed);
-    let explicit = Identity::from_secret_bytes(&[96; 32]).unwrap().npub();
-    client.set_routed_peers(vec![explicit.clone()]).unwrap();
-    wait_for_selected_peers(&client, &[&explicit]).await;
+    let explicit = Identity::from_secret_bytes(&[96; 32])
+        .unwrap()
+        .peer_identity();
+    client.set_routed_peers(vec![explicit]).unwrap();
+    wait_for_selected_peers(&client, &[explicit]).await;
     client.set_routed_peers(Vec::new()).unwrap();
-    wait_for_selected_peers(&client, &[provider.npub()]).await;
+    wait_for_selected_peers(&client, &[provider.identity()]).await;
 
     drop(service);
     wait_for_local_service(&receiver, provider.npub(), &capability, false).await;
@@ -179,18 +179,18 @@ async fn local_service_selection_respects_capabilities_policy_capacity_and_resta
             .await
             .unwrap()
             .iter()
-            .any(|peer| peer.connected && peer.npub == provider.npub()),
+            .any(|peer| peer.connected && peer.identity == provider.identity()),
         "withdrawal must remove pubsub state without removing the application link"
     );
     provider.shutdown().await.unwrap();
     let restarted = local_endpoint(addr, [94; 32]).await;
-    assert_eq!(restarted.npub(), provider.npub());
+    assert_eq!(restarted.identity(), provider.identity());
     let service = restarted
         .register_service_receiver_with_capability(capability)
         .await
         .unwrap();
     wait_for_local_link(&receiver, restarted.npub()).await;
-    let selected = wait_for_selected_peers(&client, &[restarted.npub()]).await;
+    let selected = wait_for_selected_peers(&client, &[restarted.identity()]).await;
     assert_ne!(
         first[0].link_id, selected[0].link_id,
         "a new provider process must reset its service stream"
@@ -198,7 +198,7 @@ async fn local_service_selection_respects_capabilities_policy_capacity_and_resta
     client.shutdown().await;
     wait_for_local_capability(&receiver, false).await;
 
-    assert_transport_selection(&receiver, options, restarted.npub()).await;
+    assert_transport_selection(&receiver, options, restarted.identity()).await;
     drop(service);
     receiver.shutdown().await.unwrap();
     restarted.shutdown().await.unwrap();
@@ -235,7 +235,7 @@ async fn local_service_indirect_selection_does_not_bypass_transport_exclusions()
             .await
             .unwrap()
             .iter()
-            .all(|peer| peer.npub != provider.npub())
+            .all(|peer| peer.identity.pubkey_bytes() != provider.pubkey_bytes())
     );
     client.shutdown().await;
     drop(service);
@@ -489,7 +489,7 @@ async fn policy_live_fanout_delivers_fresh_events_beyond_one_fixed_udp_peer_subs
                 assert_eq!(incoming.event, event);
                 assert_eq!(
                     incoming.source,
-                    EventSource::fips_endpoint(hub_endpoint.npub())
+                    EventSource::fips_endpoint(hub_endpoint.pubkey_hex())
                 );
                 assert!(recipients.insert(recipient));
             }
@@ -520,18 +520,30 @@ async fn policy_live_fanout_delivers_fresh_events_beyond_one_fixed_udp_peer_subs
 
 #[test]
 fn link_selection_preserves_rank_metadata_and_fresh_policy() {
+    let best = Identity::from_secret_bytes(&[181; 32])
+        .unwrap()
+        .peer_identity();
+    let second = Identity::from_secret_bytes(&[182; 32])
+        .unwrap()
+        .peer_identity();
+    let blocked = Identity::from_secret_bytes(&[183; 32])
+        .unwrap()
+        .peer_identity();
+    let unknown = Identity::from_secret_bytes(&[184; 32])
+        .unwrap()
+        .peer_identity();
     let policy = MutablePeerPolicy(RwLock::new(HashMap::from([
-        ("best".into(), Some(100)),
-        ("second".into(), Some(90)),
-        ("blocked".into(), None),
+        (best.pubkey_hex(), Some(100)),
+        (second.pubkey_hex(), Some(90)),
+        (blocked.pubkey_hex(), None),
     ])));
-    let select = |links: &[(&str, u64)]| {
+    let select = |links: &[(PeerIdentity, u64)]| {
         crate::client_peers::select_links(
             Some(&policy),
             links
                 .iter()
-                .map(|(npub, link_id)| ConnectedPeerLink {
-                    npub: (*npub).to_owned(),
+                .map(|(identity, link_id)| ConnectedPeerLink {
+                    identity: *identity,
                     link_id: crate::PeerLinkEpoch::Direct(*link_id),
                 })
                 .collect(),
@@ -540,36 +552,37 @@ fn link_selection_preserves_rank_metadata_and_fresh_policy() {
         )
         .unwrap()
         .into_iter()
-        .map(|link| (link.npub, link.link_id))
+        .map(|link| (link.identity, link.link_id))
         .collect::<Vec<_>>()
     };
     assert_eq!(
         select(&[
-            ("second", 2),
-            ("best", 1),
-            ("blocked", 4),
-            ("unknown", 3),
-            ("best", 5),
+            (second, 2),
+            (best, 1),
+            (blocked, 4),
+            (unknown, 3),
+            (best, 5),
         ]),
         [
-            ("best".to_owned(), crate::PeerLinkEpoch::Direct(5)),
-            ("unknown".to_owned(), crate::PeerLinkEpoch::Direct(3))
+            (best, crate::PeerLinkEpoch::Direct(5)),
+            (unknown, crate::PeerLinkEpoch::Direct(3))
         ]
     );
 
-    policy.0.write().unwrap().insert("best".into(), None);
+    policy.0.write().unwrap().insert(best.pubkey_hex(), None);
     assert_eq!(
-        select(&[("best", 15), ("unknown", 13), ("second", 12)]),
+        select(&[(best, 15), (unknown, 13), (second, 12)]),
         [
-            ("second".to_owned(), crate::PeerLinkEpoch::Direct(12)),
-            ("unknown".to_owned(), crate::PeerLinkEpoch::Direct(13))
+            (second, crate::PeerLinkEpoch::Direct(12)),
+            (unknown, crate::PeerLinkEpoch::Direct(13))
         ]
     );
 }
 
 async fn policy_endpoints(network_id: &str) -> [Arc<FipsEndpoint>; 3] {
     let mut provider_secrets = [[82; 32], [83; 32]];
-    provider_secrets.sort_by_key(|secret| Identity::from_secret_bytes(secret).unwrap().npub());
+    provider_secrets
+        .sort_by_key(|secret| Identity::from_secret_bytes(secret).unwrap().pubkey_bytes());
     let identities = [[81; 32], provider_secrets[1], provider_secrets[0]]
         .map(|secret| Identity::from_secret_bytes(&secret).unwrap());
     let receiver_endpoint = live_endpoint(
@@ -608,8 +621,8 @@ async fn high_level_peer_policy_replaces_revoked_peer_without_losing_subscriptio
     register_sim_network(&network_id, SimNetwork::new(7378));
     let [receiver_endpoint, early_endpoint, late_endpoint] = policy_endpoints(&network_id).await;
     let policy = Arc::new(MutablePeerPolicy(RwLock::new(HashMap::from([
-        (early_endpoint.npub().to_owned(), Some(100)),
-        (late_endpoint.npub().to_owned(), Some(1)),
+        (early_endpoint.pubkey_hex(), Some(100)),
+        (late_endpoint.pubkey_hex(), Some(1)),
     ]))));
     let receiver = FipsPubsubClient::start_with_policies(
         receiver_endpoint.clone(),
@@ -627,8 +640,10 @@ async fn high_level_peer_policy_replaces_revoked_peer_without_losing_subscriptio
     .await
     .unwrap();
     assert_eq!(
-        receiver.inner.connected_peer_links().await.unwrap()[0].npub,
-        early_endpoint.npub(),
+        receiver.inner.connected_peer_links().await.unwrap()[0]
+            .identity
+            .pubkey_bytes(),
+        early_endpoint.pubkey_bytes(),
         "configured quality must select the provider"
     );
     let early = start_sim_client(&early_endpoint, "policy-early").await;
@@ -642,10 +657,13 @@ async fn high_level_peer_policy_replaces_revoked_peer_without_losing_subscriptio
         .0
         .write()
         .unwrap()
-        .insert(early_endpoint.npub().to_owned(), None);
+        .insert(early_endpoint.pubkey_hex(), None);
     timeout(Duration::from_secs(5), async {
         loop {
-            if receiver.inner.connected_peer_links().await.unwrap()[0].npub == late_endpoint.npub()
+            if receiver.inner.connected_peer_links().await.unwrap()[0]
+                .identity
+                .pubkey_bytes()
+                == late_endpoint.pubkey_bytes()
                 && late
                     .peer_subscription_snapshot()
                     .unwrap()

@@ -50,7 +50,7 @@ impl FipsPubsubClient {
 
 impl ClientInner {
     pub(super) fn queue_replay(&self, peer: PeerIdentity, query: ReplayQuery) -> bool {
-        let source_id = SourceId::new(peer.npub());
+        let source_id = SourceId::new(peer.pubkey_hex());
         if !self
             .peer_subscriptions
             .lock()
@@ -118,7 +118,7 @@ async fn serve(inner: Arc<ClientInner>, request: ReplayRequest) {
         .await
         .unwrap_or_default();
     let mut events = bounded_events(report, &filters, &request.query, limit);
-    let source_id = SourceId::new(request.peer.npub());
+    let source_id = SourceId::new(request.peer.pubkey_hex());
     for (event, source) in events.drain(..) {
         if !inner.event_is_admitted(&event, &source).await {
             continue;

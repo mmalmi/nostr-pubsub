@@ -84,7 +84,7 @@ pub(super) async fn publish_ratings(
             let published = inner
                 .publish(
                     verified,
-                    EventSource::fips_endpoint(inner.endpoint.npub().to_string()),
+                    EventSource::fips_endpoint(inner.endpoint.pubkey_hex()),
                 )
                 .await;
             let accepted = published.as_ref().is_ok_and(|report| report.accepted);

@@ -1,5 +1,11 @@
 use super::ScopedSeenIds;
 
+const PEER_A: [u8; 32] = [1; 32];
+const PEER_B: [u8; 32] = [2; 32];
+const PEER_C: [u8; 32] = [3; 32];
+const PEER_KEEP: [u8; 32] = [4; 32];
+const PEER_CLEAR: [u8; 32] = [5; 32];
+
 fn assert_bounded(seen: &ScopedSeenIds) {
     assert!(seen.total <= seen.max_total);
     assert_eq!(
@@ -29,53 +35,53 @@ fn assert_bounded(seen: &ScopedSeenIds) {
 #[test]
 fn observations_are_bounded_and_scoped_by_authenticated_peer() {
     let mut seen = ScopedSeenIds::new(2, 3);
-    assert!(seen.observe("peer-a", "sub", "one"));
-    assert!(!seen.observe("peer-a", "sub", "one"));
-    assert!(seen.observe("peer-b", "sub", "one"));
-    assert!(seen.observe("peer-a", "sub", "two"));
-    assert!(seen.observe("peer-a", "sub", "three"));
-    assert!(seen.observe("peer-a", "sub", "one"));
+    assert!(seen.observe(PEER_A, "sub", "one"));
+    assert!(!seen.observe(PEER_A, "sub", "one"));
+    assert!(seen.observe(PEER_B, "sub", "one"));
+    assert!(seen.observe(PEER_A, "sub", "two"));
+    assert!(seen.observe(PEER_A, "sub", "three"));
+    assert!(seen.observe(PEER_A, "sub", "one"));
 
-    seen.clear_peer("peer-a");
-    assert!(seen.observe("peer-a", "sub", "three"));
-    assert!(!seen.observe("peer-b", "sub", "one"));
+    seen.clear_peer(PEER_A);
+    assert!(seen.observe(PEER_A, "sub", "three"));
+    assert!(!seen.observe(PEER_B, "sub", "one"));
     seen.clear_subscription("sub");
-    assert!(seen.observe("peer-b", "sub", "one"));
+    assert!(seen.observe(PEER_B, "sub", "one"));
 }
 
 #[test]
 fn matched_observations_expire_with_the_existing_bounded_window() {
     let mut seen = ScopedSeenIds::new(1, 2);
-    assert!(seen.observe_with_match("peer", "old", "answer", true).first);
+    assert!(seen.observe_with_match(PEER_A, "old", "answer", true).first);
     assert!(
-        seen.observe_with_match("peer", "old", "answer", false)
+        seen.observe_with_match(PEER_A, "old", "answer", false)
             .previously_matched
     );
     assert!(
         !seen
-            .observe_with_match("other", "old", "answer", false)
+            .observe_with_match(PEER_B, "old", "answer", false)
             .previously_matched
     );
     assert!(
         !seen
-            .observe_with_match("peer", "new", "answer", false)
+            .observe_with_match(PEER_A, "new", "answer", false)
             .previously_matched
     );
     // The oldest matched observation has been evicted, with no separate grace cache.
     assert!(
         !seen
-            .observe_with_match("peer", "old", "answer", false)
+            .observe_with_match(PEER_A, "old", "answer", false)
             .previously_matched
     );
     assert_bounded(&seen);
     assert!(
-        seen.observe_with_match("peer", "fresh", "answer", true)
+        seen.observe_with_match(PEER_A, "fresh", "answer", true)
             .first
     );
-    seen.clear_peer("peer");
+    seen.clear_peer(PEER_A);
     assert!(
         !seen
-            .observe_with_match("peer", "fresh", "answer", false)
+            .observe_with_match(PEER_A, "fresh", "answer", false)
             .previously_matched
     );
     assert_bounded(&seen);
@@ -85,64 +91,64 @@ fn matched_observations_expire_with_the_existing_bounded_window() {
 fn single_scope_churn_bounds_bookkeeping_and_keeps_recent_ids() {
     let mut seen = ScopedSeenIds::new(2, 4);
     for i in 0..10_000 {
-        assert!(seen.observe("peer", "sub", &i.to_string()));
+        assert!(seen.observe(PEER_A, "sub", &i.to_string()));
     }
     assert_eq!(seen.total, 2);
     assert_bounded(&seen);
-    assert!(!seen.observe("peer", "sub", "9998"));
-    assert!(!seen.observe("peer", "sub", "9999"));
-    assert!(seen.observe("peer", "sub", "9997"));
-    assert!(seen.observe("peer", "sub", "9998"));
+    assert!(!seen.observe(PEER_A, "sub", "9998"));
+    assert!(!seen.observe(PEER_A, "sub", "9999"));
+    assert!(seen.observe(PEER_A, "sub", "9997"));
+    assert!(seen.observe(PEER_A, "sub", "9998"));
 }
 
 #[test]
 fn global_eviction_bounds_each_scope_queue() {
     let mut seen = ScopedSeenIds::new(2, 3);
     for i in 0..10_000 {
-        assert!(seen.observe("peer-a", "sub", &i.to_string()));
-        assert!(seen.observe("peer-b", "sub", &i.to_string()));
+        assert!(seen.observe(PEER_A, "sub", &i.to_string()));
+        assert!(seen.observe(PEER_B, "sub", &i.to_string()));
     }
     assert_eq!(seen.total, 3);
     assert_bounded(&seen);
-    assert!(!seen.observe("peer-a", "sub", "9999"));
-    assert!(!seen.observe("peer-b", "sub", "9998"));
-    assert!(!seen.observe("peer-b", "sub", "9999"));
-    assert!(seen.observe("peer-a", "sub", "9998"));
-    assert!(seen.observe("peer-b", "sub", "9998"));
+    assert!(!seen.observe(PEER_A, "sub", "9999"));
+    assert!(!seen.observe(PEER_B, "sub", "9998"));
+    assert!(!seen.observe(PEER_B, "sub", "9999"));
+    assert!(seen.observe(PEER_A, "sub", "9998"));
+    assert!(seen.observe(PEER_B, "sub", "9998"));
 }
 
 #[test]
 fn anchored_scope_does_not_pin_stale_records_from_churning_scope() {
     let mut seen = ScopedSeenIds::new(2, 3);
-    assert!(seen.observe("anchor", "sub", "first"));
+    assert!(seen.observe(PEER_A, "sub", "first"));
     for i in 0..10_000 {
-        assert!(seen.observe("churn", "sub", &i.to_string()));
+        assert!(seen.observe(PEER_B, "sub", &i.to_string()));
     }
     assert_bounded(&seen);
-    assert!(!seen.observe("anchor", "sub", "first"));
-    assert!(!seen.observe("churn", "sub", "9998"));
-    assert!(!seen.observe("churn", "sub", "9999"));
-    assert!(seen.observe("third", "sub", "new"));
+    assert!(!seen.observe(PEER_A, "sub", "first"));
+    assert!(!seen.observe(PEER_B, "sub", "9998"));
+    assert!(!seen.observe(PEER_B, "sub", "9999"));
+    assert!(seen.observe(PEER_C, "sub", "new"));
     // Compaction must preserve FIFO: the anchored ID is still the oldest.
-    assert!(!seen.observe("churn", "sub", "9998"));
-    assert!(seen.observe("anchor", "sub", "first"));
+    assert!(!seen.observe(PEER_B, "sub", "9998"));
+    assert!(seen.observe(PEER_A, "sub", "first"));
 }
 
 #[test]
 fn clearing_peer_releases_its_records_without_clearing_other_peers() {
     let mut seen = ScopedSeenIds::new(2, 6);
-    assert!(seen.observe("keep", "sub-a", "id"));
+    assert!(seen.observe(PEER_KEEP, "sub-a", "id"));
     for _ in 0..10_000 {
-        assert!(seen.observe("clear", "sub-a", "id"));
-        assert!(seen.observe("clear", "sub-b", "id"));
-        seen.clear_peer("clear");
+        assert!(seen.observe(PEER_CLEAR, "sub-a", "id"));
+        assert!(seen.observe(PEER_CLEAR, "sub-b", "id"));
+        seen.clear_peer(PEER_CLEAR);
     }
     assert_bounded(&seen);
     assert_eq!(seen.total, 1);
-    assert!(!seen.observe("keep", "sub-a", "id"));
-    assert!(seen.observe("clear", "sub-a", "id"));
-    seen.clear_peer("clear");
-    seen.clear_peer("keep");
+    assert!(!seen.observe(PEER_KEEP, "sub-a", "id"));
+    assert!(seen.observe(PEER_CLEAR, "sub-a", "id"));
+    seen.clear_peer(PEER_CLEAR);
+    seen.clear_peer(PEER_KEEP);
     assert!(seen.scopes.is_empty());
     assert!(seen.global_order.is_empty());
     assert_eq!(seen.total, 0);
@@ -151,16 +157,16 @@ fn clearing_peer_releases_its_records_without_clearing_other_peers() {
 #[test]
 fn clearing_subscription_releases_its_records_without_clearing_other_epochs() {
     let mut seen = ScopedSeenIds::new(2, 6);
-    assert!(seen.observe("peer-a", "keep", "id"));
+    assert!(seen.observe(PEER_A, "keep", "id"));
     for _ in 0..10_000 {
-        assert!(seen.observe("peer-a", "clear", "id"));
-        assert!(seen.observe("peer-b", "clear", "id"));
+        assert!(seen.observe(PEER_A, "clear", "id"));
+        assert!(seen.observe(PEER_B, "clear", "id"));
         seen.clear_subscription("clear");
     }
     assert_bounded(&seen);
     assert_eq!(seen.total, 1);
-    assert!(!seen.observe("peer-a", "keep", "id"));
-    assert!(seen.observe("peer-a", "clear", "id"));
+    assert!(!seen.observe(PEER_A, "keep", "id"));
+    assert!(seen.observe(PEER_A, "clear", "id"));
     seen.clear_subscription("clear");
     seen.clear_subscription("keep");
     assert!(seen.scopes.is_empty());
@@ -171,15 +177,15 @@ fn clearing_subscription_releases_its_records_without_clearing_other_epochs() {
 #[test]
 fn reused_id_keeps_its_new_generation_and_fifo_position() {
     let mut seen = ScopedSeenIds::new(1, 2);
-    assert!(seen.observe("peer-a", "sub", "reused"));
-    assert!(seen.observe("peer-a", "sub", "replacement"));
-    assert!(seen.observe("peer-b", "sub", "older"));
-    assert!(seen.observe("peer-a", "sub", "reused"));
-    assert!(seen.observe("peer-c", "sub", "newest"));
+    assert!(seen.observe(PEER_A, "sub", "reused"));
+    assert!(seen.observe(PEER_A, "sub", "replacement"));
+    assert!(seen.observe(PEER_B, "sub", "older"));
+    assert!(seen.observe(PEER_A, "sub", "reused"));
+    assert!(seen.observe(PEER_C, "sub", "newest"));
     assert_bounded(&seen);
     // The stale first generation must not evict the newer observation.
-    assert!(!seen.observe("peer-a", "sub", "reused"));
-    assert!(!seen.observe("peer-c", "sub", "newest"));
-    assert!(seen.observe("peer-b", "sub", "older"));
-    assert!(seen.observe("peer-a", "sub", "reused"));
+    assert!(!seen.observe(PEER_A, "sub", "reused"));
+    assert!(!seen.observe(PEER_C, "sub", "newest"));
+    assert!(seen.observe(PEER_B, "sub", "older"));
+    assert!(seen.observe(PEER_A, "sub", "reused"));
 }

@@ -23,8 +23,8 @@ struct ProviderState {
 
 #[derive(Default)]
 pub(super) struct ProviderBehavior {
-    peers: HashMap<String, ProviderState>,
-    order: VecDeque<String>,
+    peers: HashMap<[u8; 32], ProviderState>,
+    order: VecDeque<[u8; 32]>,
 }
 
 impl ProviderBehavior {
@@ -33,20 +33,20 @@ impl ProviderBehavior {
     /// for subscription races.
     pub(super) fn record(
         &mut self,
-        peer_npub: &str,
+        peer: [u8; 32],
         violation: ProviderViolation,
         now_ms: u64,
     ) -> Option<u64> {
-        if !self.peers.contains_key(peer_npub) {
+        if !self.peers.contains_key(&peer) {
             while self.peers.len() >= MAX_TRACKED_PROVIDERS {
                 let Some(oldest) = self.order.pop_front() else {
                     break;
                 };
                 self.peers.remove(&oldest);
             }
-            self.order.push_back(peer_npub.to_string());
+            self.order.push_back(peer);
         }
-        let state = self.peers.entry(peer_npub.to_string()).or_default();
+        let state = self.peers.entry(peer).or_default();
         decay(state, now_ms);
         let points = match violation {
             ProviderViolation::MalformedFrame => 4,
@@ -65,8 +65,8 @@ impl ProviderBehavior {
         Some(state.cooldown_until_ms)
     }
 
-    pub(super) fn is_in_cooldown(&mut self, peer_npub: &str, now_ms: u64) -> bool {
-        let Some(state) = self.peers.get_mut(peer_npub) else {
+    pub(super) fn is_in_cooldown(&mut self, peer: [u8; 32], now_ms: u64) -> bool {
+        let Some(state) = self.peers.get_mut(&peer) else {
             return false;
         };
         decay(state, now_ms);
@@ -98,30 +98,32 @@ mod tests {
 
     #[test]
     fn objective_abuse_disconnects_then_decays() {
+        let peer = [1_u8; 32];
         let mut behavior = ProviderBehavior::default();
         assert_eq!(
-            behavior.record("peer", ProviderViolation::MalformedFrame, 1_000),
+            behavior.record(peer, ProviderViolation::MalformedFrame, 1_000),
             None
         );
         assert_eq!(
-            behavior.record("peer", ProviderViolation::MalformedFrame, 1_001),
+            behavior.record(peer, ProviderViolation::MalformedFrame, 1_001),
             None
         );
         assert_eq!(
-            behavior.record("peer", ProviderViolation::MalformedFrame, 1_002),
+            behavior.record(peer, ProviderViolation::MalformedFrame, 1_002),
             Some(1_002 + RECONNECT_COOLDOWN_MS)
         );
-        assert!(behavior.is_in_cooldown("peer", 1_003));
-        assert!(!behavior.is_in_cooldown("peer", 1_002 + RECONNECT_COOLDOWN_MS));
+        assert!(behavior.is_in_cooldown(peer, 1_003));
+        assert!(!behavior.is_in_cooldown(peer, 1_002 + RECONNECT_COOLDOWN_MS));
     }
 
     #[test]
     fn one_filter_race_is_not_penalized() {
+        let peer = [2_u8; 32];
         let mut behavior = ProviderBehavior::default();
         for now_ms in 1..=3 {
             assert_eq!(
                 behavior.record(
-                    "peer",
+                    peer,
                     ProviderViolation::OutOfFilterEvent { repeated: false },
                     now_ms,
                 ),
@@ -131,7 +133,7 @@ mod tests {
         for now_ms in 4..15 {
             assert_eq!(
                 behavior.record(
-                    "peer",
+                    peer,
                     ProviderViolation::OutOfFilterEvent { repeated: false },
                     now_ms,
                 ),
@@ -140,7 +142,7 @@ mod tests {
         }
         assert_eq!(
             behavior.record(
-                "peer",
+                peer,
                 ProviderViolation::OutOfFilterEvent { repeated: true },
                 15,
             ),

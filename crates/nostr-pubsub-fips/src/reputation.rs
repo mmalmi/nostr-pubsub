@@ -85,7 +85,8 @@ impl FipsPeerReputation {
             ));
         }
         let stored_events = stored_events.into_iter().collect::<Vec<_>>();
-        let (mut reputation, policies) = PeerReputation::new(endpoint.npub(), options.reputation)?;
+        let (mut reputation, policies) =
+            PeerReputation::new(&endpoint.pubkey_hex(), options.reputation)?;
         if let Some(now_secs) = now_secs {
             reputation.replay_at(stored_events.iter().copied(), now_secs)?;
         } else {

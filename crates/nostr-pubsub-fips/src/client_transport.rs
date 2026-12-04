@@ -19,7 +19,7 @@ pub(super) async fn transport_loop(
     let start = tokio::time::Instant::now();
     let mut peer_tick = tokio::time::interval_at(start + PEER_SYNC_INTERVAL, PEER_SYNC_INTERVAL);
     peer_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut known_links = HashMap::new();
+    let mut known_links: HashMap<[u8; 32], (PeerIdentity, PeerLinkEpoch)> = HashMap::new();
     // Startup subscriptions enqueue their REQs before the transport task starts.
     if let Some(inner) = inner.upgrade() {
         sync_transport_peers(&inner, &mut driver, &mut known_links).await;
@@ -116,7 +116,7 @@ pub(super) async fn finish_ready_turn(
     inner: &ClientInner,
     driver: &mut WireTcpDriver,
     commands: &mut mpsc::Receiver<TransportCommand>,
-    known_links: &mut HashMap<String, PeerLinkEpoch>,
+    known_links: &mut HashMap<[u8; 32], (PeerIdentity, PeerLinkEpoch)>,
     mut first: Option<TransportCommand>,
     already_written: usize,
 ) {
@@ -126,12 +126,11 @@ pub(super) async fn finish_ready_turn(
         };
         match command {
             TransportCommand::Send { peer, frame } => {
-                let peer_npub = driver.resolve_npub(&peer).to_owned();
-                if inner.peer_is_in_cooldown(&peer_npub, now_ms()) {
+                if inner.peer_is_in_cooldown(peer.pubkey_bytes(), now_ms()) {
                     continue;
                 }
                 if driver.queue_frame(peer, &frame).is_err()
-                    || driver.connect_peer(&peer_npub, now_ms()).await.is_err()
+                    || driver.connect_peer(peer, now_ms()).await.is_err()
                 {
                     inner.transport_errors.fetch_add(1, Ordering::Relaxed);
                 }
@@ -153,16 +152,14 @@ pub(super) async fn finish_ready_turn(
 pub(super) async fn retry_due_services(
     inner: &ClientInner,
     driver: &mut WireTcpDriver,
-    known_links: &mut HashMap<String, PeerLinkEpoch>,
+    known_links: &mut HashMap<[u8; 32], (PeerIdentity, PeerLinkEpoch)>,
 ) {
     for peer in driver.due_service_peers() {
-        if inner.peer_is_in_cooldown(&peer, now_ms())
-            && let Ok(identity) = PeerIdentity::from_npub(&peer)
-        {
-            forget_cooled_peer(inner, driver, known_links, identity).await;
+        if inner.peer_is_in_cooldown(peer.pubkey_bytes(), now_ms()) {
+            forget_cooled_peer(inner, driver, known_links, peer).await;
             continue;
         }
-        if driver.connect_peer(&peer, now_ms()).await.is_err() {
+        if driver.connect_peer(peer, now_ms()).await.is_err() {
             inner.transport_errors.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -171,83 +168,87 @@ pub(super) async fn retry_due_services(
 async fn forget_cooled_peer(
     inner: &ClientInner,
     driver: &mut WireTcpDriver,
-    known_links: &mut HashMap<String, PeerLinkEpoch>,
+    known_links: &mut HashMap<[u8; 32], (PeerIdentity, PeerLinkEpoch)>,
     peer: PeerIdentity,
 ) {
-    known_links.remove(&peer.npub());
-    forget_peer_state(inner, &peer.npub());
+    known_links.remove(&peer.pubkey_bytes());
+    forget_peer_state(inner, peer);
     let _ = driver.forget_peer(peer).await;
 }
 
 async fn sync_transport_peers(
     inner: &ClientInner,
     driver: &mut WireTcpDriver,
-    known_links: &mut HashMap<String, PeerLinkEpoch>,
+    known_links: &mut HashMap<[u8; 32], (PeerIdentity, PeerLinkEpoch)>,
 ) {
     let Ok(peers) = inner.connected_peer_links().await else {
         return;
     };
     let next_links = peers
         .iter()
-        .filter(|peer| !inner.peer_is_in_cooldown(&peer.npub, now_ms()))
-        .map(|peer| (peer.npub.clone(), peer.link_id))
+        .filter(|peer| !inner.peer_is_in_cooldown(peer.identity.pubkey_bytes(), now_ms()))
+        .map(|peer| (peer.identity.pubkey_bytes(), (peer.identity, peer.link_id)))
         .collect::<HashMap<_, _>>();
     let changed = known_links
         .iter()
-        .filter(|(npub, link_id)| {
+        .filter(|(peer_key, (_, link_id))| {
             next_links
-                .get(*npub)
-                .is_none_or(|next| next.requires_reset(**link_id))
+                .get(*peer_key)
+                .is_none_or(|(_, next)| next.requires_reset(*link_id))
         })
-        .filter_map(|(npub, _)| PeerIdentity::from_npub(npub).ok())
+        .map(|(_, (peer, _))| *peer)
         .collect::<Vec<_>>();
-    for peer in driver
-        .select_peers(next_links.keys().cloned().collect())
-        .await
-    {
-        if next_links.contains_key(&peer.npub()) {
+    let selected_peers = next_links
+        .iter()
+        .map(|(peer_key, (peer, _))| (*peer_key, *peer))
+        .collect::<HashMap<_, _>>();
+    for peer in driver.select_peers(selected_peers).await {
+        if next_links.contains_key(&peer.pubkey_bytes()) {
             // An inbound stream became a discovered outgoing peer. Add our
             // subscriptions on that stream without clearing its pending history.
-            for frame in inner.replay_frames_for_peer(&peer.npub()) {
+            for frame in inner.replay_frames_for_peer(peer) {
                 let _ = driver.queue_frame(peer, &frame);
             }
         } else {
-            forget_peer_state(inner, &peer.npub());
+            forget_peer_state(inner, peer);
         }
     }
     for peer in changed {
-        if next_links.contains_key(&peer.npub()) {
+        if next_links.contains_key(&peer.pubkey_bytes()) {
             let _ = driver.abort_peer(peer).await;
         } else {
-            forget_peer_state(inner, &peer.npub());
+            forget_peer_state(inner, peer);
         }
     }
     for peer in peers {
-        if inner.peer_is_in_cooldown(&peer.npub, now_ms()) {
+        let peer_key = peer.identity.pubkey_bytes();
+        if inner.peer_is_in_cooldown(peer_key, now_ms()) {
             continue;
         }
         if matches!(peer.link_id, PeerLinkEpoch::LocalService(_))
-            && known_links.get(&peer.npub) != Some(&peer.link_id)
+            && known_links.get(&peer_key).map(|(_, epoch)| *epoch) != Some(peer.link_id)
         {
-            driver.service_discovered(&peer.npub);
+            driver.service_discovered(&peer_key);
         }
-        if driver.connect_peer(&peer.npub, now_ms()).await.is_err() {
+        if driver.connect_peer(peer.identity, now_ms()).await.is_err() {
             inner.transport_errors.fetch_add(1, Ordering::Relaxed);
         }
     }
     *known_links = next_links;
 }
 
-fn forget_peer_state(inner: &ClientInner, peer_npub: &str) {
-    inner.reset_peer_epoch(peer_npub);
+fn forget_peer_state(inner: &ClientInner, peer: PeerIdentity) {
+    let peer_key = peer.pubkey_bytes();
+    let peer_hex = peer.pubkey_hex();
+    inner.reset_peer_epoch(peer_key, &peer_hex);
     if let Ok(mut subscriptions) = inner.peer_subscriptions.lock() {
-        subscriptions.remove_peer(&SourceId::new(peer_npub));
+        subscriptions.remove_peer(&SourceId::new(peer_hex));
     }
     if let Ok(mut subscriptions) = inner.lock_subscriptions() {
         for subscription in subscriptions.values_mut() {
-            subscription.peers.remove(peer_npub);
+            subscription.peers.remove(&peer_key);
             if let Some(feed) = subscription.feed.as_mut() {
-                feed.forget_peer(peer_npub);
+                feed.forget_peer(peer_key);
             }
         }
     }
@@ -272,42 +273,41 @@ pub(super) async fn process_wire_report(
         .store(report.connected_peers, Ordering::Relaxed);
     let mut disconnected = HashSet::new();
     for peer in report.disconnected {
-        let peer_npub = driver.resolve_npub(&peer).to_owned();
-        forget_peer_state(inner, &peer_npub);
-        disconnected.insert(peer_npub);
+        forget_peer_state(inner, peer);
+        disconnected.insert(peer.pubkey_bytes());
     }
     let mut cooled_peers = HashSet::new();
     for peer in report.newly_connected {
-        let peer_npub = driver.resolve_npub(&peer).to_owned();
-        if disconnected.contains(&peer_npub) {
+        let peer_key = peer.pubkey_bytes();
+        if disconnected.contains(&peer_key) {
             continue;
         }
-        if inner.peer_is_in_cooldown(&peer_npub, now_ms()) {
-            cooled_peers.insert(peer_npub.clone());
-            forget_peer_state(inner, &peer_npub);
+        if inner.peer_is_in_cooldown(peer_key, now_ms()) {
+            cooled_peers.insert(peer_key);
+            forget_peer_state(inner, peer);
             let _ = driver.forget_peer(peer).await;
             continue;
         }
-        inner.reset_peer_epoch(&peer_npub);
-        if !driver.is_inbound(&peer_npub) {
-            for frame in inner.replay_frames_for_peer(&peer_npub) {
+        inner.reset_peer_epoch(peer_key, &peer.pubkey_hex());
+        if !driver.is_inbound(&peer_key) {
+            for frame in inner.replay_frames_for_peer(peer) {
                 let _ = driver.queue_frame(peer, &frame);
             }
         }
     }
     for (peer, frame) in report.frames {
-        let peer_npub = driver.resolve_npub(&peer).to_owned();
-        if disconnected.contains(&peer_npub) {
+        let peer_key = peer.pubkey_bytes();
+        if disconnected.contains(&peer_key) {
             continue;
         }
-        if cooled_peers.contains(&peer_npub) || inner.peer_is_in_cooldown(&peer_npub, now_ms()) {
-            if cooled_peers.insert(peer_npub.clone()) {
-                forget_peer_state(inner, &peer_npub);
+        if cooled_peers.contains(&peer_key) || inner.peer_is_in_cooldown(peer_key, now_ms()) {
+            if cooled_peers.insert(peer_key) {
+                forget_peer_state(inner, peer);
                 let _ = driver.forget_peer(peer).await;
             }
             continue;
         }
-        inner.handle_frame_with_npub(peer, &peer_npub, &frame).await;
+        inner.handle_frame(peer, &frame).await;
     }
     for (peer, frame) in inner.retry_pending_frames(now_ms()) {
         if inner.validate_outbound(&peer, &frame).is_ok() && driver.queue_frame(peer, &frame).is_ok()

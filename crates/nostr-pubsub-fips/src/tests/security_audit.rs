@@ -41,8 +41,14 @@ fn receiver_role_blocks_group_roster_d_tag_and_dm_exports() {
 #[test]
 fn pending_wants_recovers_from_forged_first_provider_metadata() {
     let mut pending = PendingWants::new(16, 4);
+    let attacker_peer = Identity::from_secret_bytes(&[191; 32])
+        .unwrap()
+        .peer_identity();
+    let honest_peer = Identity::from_secret_bytes(&[192; 32])
+        .unwrap()
+        .peer_identity();
     let attacker = InventoryProvider {
-        peer_npub: "attacker".to_string(),
+        peer: attacker_peer,
         subscription_ids: vec!["sub-1".to_string()],
         event_kind: 999,
         payload_bytes: 9_999,
@@ -50,7 +56,7 @@ fn pending_wants_recovers_from_forged_first_provider_metadata() {
         requested: true,
     };
     let honest = InventoryProvider {
-        peer_npub: "honest".to_string(),
+        peer: honest_peer,
         subscription_ids: vec!["sub-1".to_string()],
         event_kind: 1,
         payload_bytes: 256,
@@ -79,8 +85,8 @@ fn pending_wants_recovers_from_forged_first_provider_metadata() {
     // Retry rotates to honest peer and accepts honest peer's actual metadata.
     let retry = pending.retry_due(700, 500);
     assert_eq!(retry.retries.len(), 1);
-    assert_eq!(retry.retries[0].1.peer_npub, "honest");
-    let matched = pending.take_matching("evt-1", "honest", "sub-1", 1, 256);
+    assert_eq!(retry.retries[0].1.peer, honest_peer);
+    let matched = pending.take_matching("evt-1", honest_peer.pubkey_bytes(), "sub-1", 1, 256);
     assert_eq!(matched, Some(3));
 }
 

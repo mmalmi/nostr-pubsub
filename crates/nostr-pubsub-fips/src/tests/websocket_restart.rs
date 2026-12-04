@@ -26,17 +26,17 @@ async fn run_restart(event_count: usize, peer_capacity: usize, mode: RoutingMode
     };
     let a = endpoint([102; 32], leaf_config.clone(), mode).await;
     let c = endpoint([103; 32], leaf_config, mode).await;
-    let options = |npub: &str| FipsPubsubClientOptions {
-        routed_peers: vec![npub.to_owned()],
+    let options = |peer: PeerIdentity| FipsPubsubClientOptions {
+        routed_peers: vec![peer],
         max_connected_peers: peer_capacity,
         fanout: 1,
         max_replay_events: 64,
         ..Default::default()
     };
-    let publisher = FipsPubsubClient::start(a.clone(), options(c.npub()))
+    let publisher = FipsPubsubClient::start(a.clone(), options(c.identity()))
         .await
         .unwrap();
-    let receiver = FipsPubsubClient::start(c.clone(), options(a.npub()))
+    let receiver = FipsPubsubClient::start(c.clone(), options(a.identity()))
         .await
         .unwrap();
     let mut subscription = receiver

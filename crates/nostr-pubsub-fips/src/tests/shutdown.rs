@@ -196,7 +196,9 @@ async fn publication_calls_peer_policy_outside_the_shutdown_admission_lock() {
     .await
     .unwrap();
     policy.client.set(Arc::downgrade(&client.inner)).unwrap();
-    let peer = Identity::from_secret_bytes(&[124; 32]).unwrap().npub();
+    let peer = Identity::from_secret_bytes(&[124; 32])
+        .unwrap()
+        .pubkey_hex();
     client
         .inner
         .remember_peer_subscription(

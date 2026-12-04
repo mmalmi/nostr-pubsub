@@ -405,7 +405,7 @@ async fn connected_fips_peers_subscribe_and_receive_cached_update_announcements(
 
     assert_eq!(received.event, announcement);
     assert_eq!(received.source.kind, EventSourceKind::FipsEndpoint);
-    assert_eq!(received.source.id.as_str(), endpoint_b.npub());
+    assert_eq!(received.source.id.as_str(), endpoint_b.pubkey_hex());
 
     timeout(Duration::from_secs(2), async {
         loop {
@@ -493,7 +493,7 @@ async fn fips_client_is_a_generic_live_router_source() {
     assert_eq!(incoming.event, event);
     assert_eq!(
         incoming.source,
-        EventSource::fips_endpoint(endpoint_b.npub())
+        EventSource::fips_endpoint(endpoint_b.pubkey_hex())
     );
     subscription
         .close()

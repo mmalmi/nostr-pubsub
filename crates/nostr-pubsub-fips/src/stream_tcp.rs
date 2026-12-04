@@ -172,9 +172,9 @@ impl FipsInvWantTcpDriver {
     }
 
     pub async fn connect_peer(&mut self, peer: PeerIdentity, now_ms: u64) -> Result<()> {
-        let peer_npub = peer.npub();
+        let peer_hex = peer.pubkey_hex();
         if self.connections.iter().any(|(id, connection)| {
-            connection.peer == peer_npub
+            connection.peer == peer_hex
                 && matches!(
                     self.tcp.state(*id),
                     Some(
@@ -184,7 +184,7 @@ impl FipsInvWantTcpDriver {
         }) {
             return Ok(());
         }
-        self.ensure_peer_capacity(&peer_npub)?;
+        self.ensure_peer_capacity(&peer_hex)?;
         let id = self
             .tcp
             .connect(peer, now_ms)
@@ -193,7 +193,8 @@ impl FipsInvWantTcpDriver {
         self.connections.insert(
             id,
             TrackedConnection {
-                peer: peer_npub,
+                identity: peer.canonical(),
+                peer: peer_hex,
                 direction: Direction::Outbound,
             },
         );
@@ -221,7 +222,7 @@ impl FipsInvWantTcpDriver {
         let mut policy_error = None;
         let received = self
             .tcp
-            .receive_report_filtered(now_ms, |peer| match stream.select_peer(&peer.npub()) {
+            .receive_report_filtered(now_ms, |peer| match stream.select_peer(&peer.pubkey_hex()) {
                 Ok(selected) => selected.is_some(),
                 Err(error) => {
                     policy_error.get_or_insert(error);
@@ -253,11 +254,11 @@ impl FipsInvWantTcpDriver {
     }
 
     pub async fn abort_peer(&mut self, peer: PeerIdentity) -> Result<()> {
-        let peer_npub = peer.npub();
+        let peer_hex = peer.pubkey_hex();
         let ids = self
             .connections
             .iter()
-            .filter_map(|(id, connection)| (connection.peer == peer_npub).then_some(*id))
+            .filter_map(|(id, connection)| (connection.peer == peer_hex).then_some(*id))
             .collect::<Vec<_>>();
         for id in ids {
             if self.tcp.state(id).is_some() {
@@ -268,9 +269,9 @@ impl FipsInvWantTcpDriver {
             }
             self.connections.remove(&id);
         }
-        self.active.remove(&peer_npub);
-        self.queues.remove(&peer_npub);
-        self.stream.disconnect_peer(&peer_npub);
+        self.active.remove(&peer_hex);
+        self.queues.remove(&peer_hex);
+        self.stream.disconnect_peer(&peer_hex);
         Ok(())
     }
 
@@ -312,11 +313,12 @@ impl FipsInvWantTcpDriver {
 
     async fn accept_connections(&mut self) -> Result<()> {
         while let Some(id) = self.tcp.accept() {
-            let peer = self
+            let identity = self
                 .tcp
                 .peer(id)
                 .ok_or_else(|| storage("accepted TCP/FIPS stream has no authenticated peer"))?
-                .npub();
+                .canonical();
+            let peer = identity.pubkey_hex();
             if self.ensure_peer_capacity(&peer).is_err() {
                 self.tcp
                     .abort(id)
@@ -325,6 +327,7 @@ impl FipsInvWantTcpDriver {
                 continue;
             }
             self.connections.entry(id).or_insert(TrackedConnection {
+                identity,
                 peer,
                 direction: Direction::Inbound,
             });
@@ -339,7 +342,7 @@ impl FipsInvWantTcpDriver {
     ) -> Result<()> {
         self.connections
             .retain(|id, _| self.tcp.state(*id).is_some());
-        let mut candidates = BTreeMap::<String, Vec<(ConnectionId, Direction)>>::new();
+        let mut candidates = BTreeMap::<String, Vec<(ConnectionId, Direction, PeerIdentity)>>::new();
         for (id, connection) in &self.connections {
             if matches!(
                 self.tcp.state(*id),
@@ -348,20 +351,24 @@ impl FipsInvWantTcpDriver {
                 candidates
                     .entry(connection.peer.clone())
                     .or_default()
-                    .push((*id, connection.direction));
+                    .push((*id, connection.direction, connection.identity));
             }
         }
         let mut next_active = BTreeMap::new();
         let mut extras = Vec::new();
         for (peer, mut streams) in candidates {
-            let prefer_outbound = self.local_npub < peer;
-            streams.sort_by_key(|(id, direction)| {
-                let preferred = matches!(direction, Direction::Outbound) == prefer_outbound;
-                (!preferred, id.get())
-            });
-            let (selected, _) = streams.remove(0);
+            if streams.len() > 1 {
+                // Keep legacy bech32 ordering for simultaneous-open tie-breaking
+                // so Rust and TypeScript endpoints select the same stream.
+                let prefer_outbound = self.local_npub < streams[0].2.npub();
+                streams.sort_by_key(|(id, direction, _)| {
+                    let preferred = matches!(direction, Direction::Outbound) == prefer_outbound;
+                    (!preferred, id.get())
+                });
+            }
+            let (selected, _, _) = streams.remove(0);
             next_active.insert(peer, selected);
-            extras.extend(streams.into_iter().map(|(id, _)| id));
+            extras.extend(streams.into_iter().map(|(id, _, _)| id));
         }
         for id in extras {
             self.tcp
@@ -591,7 +598,7 @@ impl FipsInvWantTcpDriver {
             }
         }
         for peer in overflowed {
-            if let Ok(identity) = PeerIdentity::from_npub(&peer) {
+            if let Ok(identity) = PeerIdentity::from_hex(&peer) {
                 let _ = self.abort_peer(identity).await;
             }
         }
@@ -675,6 +682,7 @@ enum Direction {
 }
 
 struct TrackedConnection {
+    identity: PeerIdentity,
     peer: String,
     direction: Direction,
 }

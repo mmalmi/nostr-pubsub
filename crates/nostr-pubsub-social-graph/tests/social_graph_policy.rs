@@ -1,6 +1,6 @@
 use std::sync::{Arc, RwLock};
 
-use nostr::{EventBuilder, Keys, Kind, ToBech32};
+use nostr::{EventBuilder, Keys, Kind, PublicKey, ToBech32};
 use nostr_pubsub::{
     CAP_HASHTREE_FETCH, EventBus, EventSource, EventSourceKind, Filter, InMemoryEventBus,
     PolicyDecision, PubsubPolicy, QueryOptions, RouteQuerySource, RoutedQueryOptions,
@@ -8,8 +8,9 @@ use nostr_pubsub::{
     query_routes_with_policy,
 };
 use nostr_pubsub_social_graph::{
-    DEFAULT_SOCIAL_GRAPH_ENTRYPOINT_NPUB, GraphDistanceAction, InMemoryServiceReputation,
-    MeshPeerPolicy, SocialGraphPolicy, SocialGraphPolicyConfig,
+    DEFAULT_SOCIAL_GRAPH_ENTRYPOINT_HEX, DEFAULT_SOCIAL_GRAPH_ENTRYPOINT_NPUB, GraphDistanceAction,
+    InMemoryServiceReputation, MeshPeerPolicy, PeerReputation, PeerReputationConfig,
+    SocialGraphPolicy, SocialGraphPolicyConfig,
 };
 use nostr_social_graph::{NostrEvent, SocialGraph, SocialGraphBackend};
 
@@ -19,6 +20,16 @@ fn default_social_graph_entrypoint_seed_is_exposed_for_cold_start() {
         DEFAULT_SOCIAL_GRAPH_ENTRYPOINT_NPUB,
         "npub1g53mukxnjkcmr94fhryzkqutdz2ukq4ks0gvy5af25rgmwsl4ngq43drvk"
     );
+    assert_eq!(
+        DEFAULT_SOCIAL_GRAPH_ENTRYPOINT_HEX,
+        PublicKey::parse(DEFAULT_SOCIAL_GRAPH_ENTRYPOINT_NPUB)
+            .unwrap()
+            .to_hex()
+    );
+    let root = Keys::generate();
+    let (reputation, _) =
+        PeerReputation::new_for_pubkey(root.public_key(), PeerReputationConfig::default()).unwrap();
+    assert_eq!(reputation.root(), root.public_key().to_hex());
 }
 
 #[tokio::test]

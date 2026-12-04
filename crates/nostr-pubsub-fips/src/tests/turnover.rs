@@ -45,7 +45,7 @@ async fn capacity_one_turnover_replays_subscriptions_and_rejects_stale_sends() {
         .expect("replacement peer must deliver without rebuilding the live subscription")
         .expect("live subscription");
     assert_eq!(delivered.event, event);
-    assert_eq!(delivered.source.id.as_str(), late_endpoint.npub());
+    assert_eq!(delivered.source.id.as_str(), late_endpoint.pubkey_hex());
     wait_for_peer_subscription_count(&receiver, 2).await;
 
     // Commands enqueued for the old peer must not reclaim a connection or queue slot.
@@ -112,7 +112,7 @@ async fn turnover_endpoints() -> (String, Arc<FipsEndpoint>, Arc<FipsEndpoint>, 
     register_sim_network(&network_id, SimNetwork::new(7374));
     let receiver_identity = Identity::from_secret_bytes(&[61; 32]).expect("receiver identity");
     let mut providers = [[62; 32], [63; 32]];
-    providers.sort_by_key(|secret| Identity::from_secret_bytes(secret).unwrap().npub());
+    providers.sort_by_key(|secret| Identity::from_secret_bytes(secret).unwrap().pubkey_bytes());
     let late_identity = Identity::from_secret_bytes(&providers[0]).unwrap();
     let early_identity = Identity::from_secret_bytes(&providers[1]).unwrap();
     let receiver_endpoint = live_endpoint(

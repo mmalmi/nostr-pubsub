@@ -190,7 +190,7 @@ async fn fresh_subscriber_reobserves_cached_events_and_stays_quiet_offline() {
             .unwrap()
             .unwrap();
         assert_eq!(incoming.event, event);
-        assert_eq!(incoming.source, EventSource::fips_endpoint(a.npub()));
+        assert_eq!(incoming.source, EventSource::fips_endpoint(a.pubkey_hex()));
         assert!(
             timeout(Duration::from_millis(50), deliveries.recv())
                 .await
