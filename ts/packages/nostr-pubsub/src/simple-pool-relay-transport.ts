@@ -1,3 +1,4 @@
+import { publicationRelays } from './relay-lists.js';
 import { withPublishRateLimit } from './relay-rate-limit.js';
 import { SimplePool } from 'nostr-tools/pool';
 import {
@@ -29,6 +30,8 @@ type RelayPoolSubscription = ReturnType<RelayPool['subscribeMany']>;
 export interface SimplePoolNostrRelayTransportOptions {
   /** Read the application's configured relay URLs when each operation starts. */
   getRelays(): readonly string[];
+  /** Opt in to including the active account's advertised write relays on its own publications. */
+  getOwnRelayList?(): NostrEvent | undefined;
   /** Supply a shared pool when the application already owns one. */
   pool?: RelayPool;
   /**
@@ -45,6 +48,7 @@ export interface SimplePoolNostrRelayTransportOptions {
 /** Browser/WebSocket Nostr relay carrier backed by nostr-tools SimplePool. */
 export class SimplePoolNostrRelayTransport implements NostrRelayTransport {
   private readonly getRelays: () => readonly string[];
+  private readonly getOwnRelayList?: SimplePoolNostrRelayTransportOptions['getOwnRelayList'];
   private readonly pool: RelayPool;
   private readonly verificationBoundary?: SimplePoolNostrRelayVerificationBoundary;
   private readonly queryQuietWindowMs: number;
@@ -61,6 +65,7 @@ export class SimplePoolNostrRelayTransport implements NostrRelayTransport {
       throw new TypeError('SimplePool verification boundary requires its paired shared pool');
     }
     this.getRelays = options.getRelays;
+    this.getOwnRelayList = options.getOwnRelayList;
     this.pool = options.pool ?? new SimplePool();
     this.verificationBoundary = options.verificationBoundary;
     this.queryQuietWindowMs = positiveMilliseconds(options.queryQuietWindowMs, 600);
@@ -197,7 +202,7 @@ export class SimplePoolNostrRelayTransport implements NostrRelayTransport {
 
   async publish(event: NostrVerifiedEvent): Promise<void> {
     const verified = verifyNostrEvent(event);
-    const relays = uniqueRelays(this.getRelays());
+    const relays = publicationRelays(this.getRelays(), verified.pubkey, this.getOwnRelayList?.());
     if (relays.length === 0) throw new Error('No Nostr relays configured');
     // Pool.publish can resolve a connection-failure message instead of rejecting.
     // A concrete relay publish resolves only after its positive OK response.

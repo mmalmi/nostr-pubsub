@@ -1,4 +1,4 @@
-import type { NostrEvent } from './types.js';
+import { type NostrEvent } from './types.js';
 /** NIP-65 relay list metadata. */
 export declare const RELAY_LIST_KIND = 10002;
 /** Legacy NIP-02 contact list kind whose JSON content may carry `{ read, write }` relay entries. */
@@ -61,6 +61,9 @@ export interface AuthorRelayPlan {
 export declare function normalizeRelayUrl(value: unknown): string | undefined;
 /** The valid relays one relay-list event announces, in list order. Pass verified events. */
 export declare function relayListEntries(event: NostrEvent): RelayListEntry[];
+/** Add the author's signed NIP-65 write relays to explicit publication destinations.
+ * Pass the active account's latest cached relay list to opt in. No network lookup. */
+export declare function publicationRelays(configured: readonly string[], pubkey: string | undefined, ownRelayList?: NostrEvent): string[];
 /** Valid relays parsed from a legacy `kind: 3` contact-list JSON content map. Pass verified events. */
 export declare function legacyContactRelayEntries(event: NostrEvent): RelayListEntry[];
 /**

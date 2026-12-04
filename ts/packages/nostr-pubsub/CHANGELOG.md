@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.46
+
+Add opt-in own-author NIP-65 write routing to the SimplePool transport and durable relay queue. Pass the active account's latest signed list with `getOwnRelayList` or the queue's `ownRelayList` option. Configured destinations still receive the event. Read-only entries and lists signed by another account add no destinations. Export the same selection through `publicationRelays`.
+
 ## 0.5.45
 
 Optimize published package size and consumer bundle imports:

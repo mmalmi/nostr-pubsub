@@ -1,7 +1,8 @@
 import { MAX_RELAY_RATE_LIMIT_MS, RelayRateLimitError } from './relay-rate-limit.js';
+import { publicationRelays } from './relay-lists.js';
 /** Use the same local transaction as the event. A completed enqueue never waits for a socket. */
 export async function enqueueRelayPublication(event, relays, put, options = {}) {
-    for (const relay of new Set(relays)) {
+    for (const relay of publicationRelays(relays, event.pubkey, options.ownRelayList)) {
         await put(options.broadcast
             ? { id: event.id, relay, broadcast: true, created_at: event.created_at }
             : { id: event.id, relay });

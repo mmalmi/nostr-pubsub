@@ -238,7 +238,7 @@ export {
 } from './private-relay-publisher.js';
 export { isRelayDiscoveryFilter, splitRelayDiscoveryFilters } from './discovery-scope.js';
 export {
-  legacyContactRelayEntries, normalizeRelayUrl, planAuthorRelays, rankRelays, relayListEntries,
+  legacyContactRelayEntries, normalizeRelayUrl, planAuthorRelays, publicationRelays, rankRelays, relayListEntries,
   CONTACT_LIST_KIND, MAX_RELAY_URL_LENGTH, RELAY_LIST_KIND,
   type AuthorRelayPlan, type AuthorRelayPlanOptions, type RankedRelay, type RelayListEntry,
   type RelayListUse, type RelayRankOptions,

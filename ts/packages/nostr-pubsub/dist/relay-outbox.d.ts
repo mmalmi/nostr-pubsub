@@ -1,3 +1,4 @@
+import type { NostrEvent } from './types.js';
 export interface RelayDelivery {
     id: string;
     relay: string;
@@ -8,8 +9,10 @@ export interface RelayDelivery {
 export declare function enqueueRelayPublication(event: {
     id: string;
     created_at: number;
+    pubkey?: string;
 }, relays: readonly string[], put: (row: RelayDelivery) => Promise<unknown>, options?: {
     broadcast?: boolean;
+    ownRelayList?: NostrEvent;
 }): Promise<void>;
 export interface RelayDeliveryProgress {
     sent: number;

@@ -1,5 +1,5 @@
 import { SimplePool } from 'nostr-tools/pool';
-import { type NostrFilter, type NostrVerifiedEvent } from './types.js';
+import { type NostrEvent, type NostrFilter, type NostrVerifiedEvent } from './types.js';
 import { createSimplePoolNostrRelayVerificationBoundary, type SimplePoolNostrRelayVerificationBoundary } from './relay-verification-boundary.js';
 import type { NostrRelaySubscription, NostrRelayTransport, NostrRelayTransportHandlers, NostrRelayTransportSubscribeOptions } from './relay-event-source.js';
 export { createSimplePoolNostrRelayVerificationBoundary, type SimplePoolNostrRelayVerificationBoundary, };
@@ -7,6 +7,8 @@ type RelayPool = Pick<SimplePool, 'publish' | 'subscribeMany'> & Partial<Pick<Si
 export interface SimplePoolNostrRelayTransportOptions {
     /** Read the application's configured relay URLs when each operation starts. */
     getRelays(): readonly string[];
+    /** Opt in to including the active account's advertised write relays on its own publications. */
+    getOwnRelayList?(): NostrEvent | undefined;
     /** Supply a shared pool when the application already owns one. */
     pool?: RelayPool;
     /**
@@ -22,6 +24,7 @@ export interface SimplePoolNostrRelayTransportOptions {
 /** Browser/WebSocket Nostr relay carrier backed by nostr-tools SimplePool. */
 export declare class SimplePoolNostrRelayTransport implements NostrRelayTransport {
     private readonly getRelays;
+    private readonly getOwnRelayList?;
     private readonly pool;
     private readonly verificationBoundary?;
     private readonly queryQuietWindowMs;

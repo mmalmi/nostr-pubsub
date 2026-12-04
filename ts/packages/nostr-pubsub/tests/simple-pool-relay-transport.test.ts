@@ -66,6 +66,29 @@ describe('SimplePool Nostr relay transport', () => {
     expect(handlers.onEvent).toHaveBeenCalledWith(expect.objectContaining({ id: event.id }));
   });
 
+  it('adds only verified own write relays to opted-in publications', async () => {
+    const key = generateSecretKey();
+    const base = 'wss://backup.example.com/';
+    const write = 'wss://out.example.com';
+    const both = 'wss://both.example.com';
+    const signed = finalizeEvent({ kind: 10002, created_at: 1, content: '', tags: [
+      ['r', base.slice(0, -1)], ['r', write, 'write'], ['r', both], ['r', write + '/'],
+      ['r', 'wss://in.example.com', 'read'], ['r', 'wss://127.0.0.1'],
+    ] }, key);
+    let list = signed;
+    const pool = new MemorySimplePool();
+    const options = { getRelays: () => [base], pool };
+    const transport = new SimplePoolNostrRelayTransport({ ...options, getOwnRelayList: () => list });
+    transport.subscribe([{ kinds: [1] }], { onEvent: vi.fn() });
+    expect(pool.subscriptions[0]?.relays).toEqual([base]);
+    await transport.publish(signed);
+    await new SimplePoolNostrRelayTransport(options).publish(signed);
+    await transport.publish(note('other author', 3));
+    list = { ...signed, tags: [['r', 'wss://forged.example.com']] };
+    await transport.publish(signed);
+    expect(pool.publish.mock.calls.map(([urls]) => urls)).toEqual([[base, write, both], [base], [base], [base]]);
+  });
+
   it('reuses an exact SimplePool WASM-style admission without duplicate verification', () => {
     const verifier = vi.fn((event: NostrEvent) => verifyEvent(event));
     const boundary = createSimplePoolNostrRelayVerificationBoundary(verifier);

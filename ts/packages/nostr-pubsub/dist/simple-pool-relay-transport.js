@@ -1,3 +1,4 @@
+import { publicationRelays } from './relay-lists.js';
 import { withPublishRateLimit } from './relay-rate-limit.js';
 import { SimplePool } from 'nostr-tools/pool';
 import { verifyNostrEvent, } from './types.js';
@@ -6,6 +7,7 @@ export { createSimplePoolNostrRelayVerificationBoundary, };
 /** Browser/WebSocket Nostr relay carrier backed by nostr-tools SimplePool. */
 export class SimplePoolNostrRelayTransport {
     getRelays;
+    getOwnRelayList;
     pool;
     verificationBoundary;
     queryQuietWindowMs;
@@ -19,6 +21,7 @@ export class SimplePoolNostrRelayTransport {
             throw new TypeError('SimplePool verification boundary requires its paired shared pool');
         }
         this.getRelays = options.getRelays;
+        this.getOwnRelayList = options.getOwnRelayList;
         this.pool = options.pool ?? new SimplePool();
         this.verificationBoundary = options.verificationBoundary;
         this.queryQuietWindowMs = positiveMilliseconds(options.queryQuietWindowMs, 600);
@@ -163,7 +166,7 @@ export class SimplePoolNostrRelayTransport {
     }
     async publish(event) {
         const verified = verifyNostrEvent(event);
-        const relays = uniqueRelays(this.getRelays());
+        const relays = publicationRelays(this.getRelays(), verified.pubkey, this.getOwnRelayList?.());
         if (relays.length === 0)
             throw new Error('No Nostr relays configured');
         // Pool.publish can resolve a connection-failure message instead of rejecting.

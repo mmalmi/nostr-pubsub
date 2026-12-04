@@ -1,3 +1,4 @@
+import { verifyNostrEvent } from './types.js';
 /** NIP-65 relay list metadata. */
 export const RELAY_LIST_KIND = 10002;
 /** Legacy NIP-02 contact list kind whose JSON content may carry `{ read, write }` relay entries. */
@@ -37,6 +38,26 @@ export function relayListEntries(event) {
         entries.set(url, entry);
     }
     return [...entries.values()];
+}
+/** Add the author's signed NIP-65 write relays to explicit publication destinations.
+ * Pass the active account's latest cached relay list to opt in. No network lookup. */
+export function publicationRelays(configured, pubkey, ownRelayList) {
+    const relays = [...new Set(configured)];
+    if (!pubkey || ownRelayList?.pubkey !== pubkey || ownRelayList.kind !== RELAY_LIST_KIND)
+        return relays;
+    let verified;
+    try {
+        verified = verifyNostrEvent(ownRelayList);
+    }
+    catch {
+        return relays;
+    }
+    const explicit = new Set(relays.map(normalizeRelayUrl));
+    for (const { url, write } of relayListEntries(verified)) {
+        if (write && !explicit.has(url))
+            relays.push(url);
+    }
+    return relays;
 }
 /** Valid relays parsed from a legacy `kind: 3` contact-list JSON content map. Pass verified events. */
 export function legacyContactRelayEntries(event) {
