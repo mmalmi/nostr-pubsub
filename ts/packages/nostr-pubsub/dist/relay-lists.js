@@ -1,5 +1,7 @@
 /** NIP-65 relay list metadata. */
 export const RELAY_LIST_KIND = 10002;
+/** Legacy NIP-02 contact list kind whose JSON content may carry `{ read, write }` relay entries. */
+export const CONTACT_LIST_KIND = 3;
 export const MAX_RELAY_URL_LENGTH = 256;
 /** Canonical public `wss:` relay URL, or undefined for anything a stranger should not make us dial. */
 export function normalizeRelayUrl(value) {
@@ -36,6 +38,87 @@ export function relayListEntries(event) {
     }
     return [...entries.values()];
 }
+/** Valid relays parsed from a legacy `kind: 3` contact-list JSON content map. Pass verified events. */
+export function legacyContactRelayEntries(event) {
+    if (event.kind !== CONTACT_LIST_KIND)
+        return [];
+    const trimmed = event.content.trim();
+    if (!trimmed.startsWith('{'))
+        return [];
+    let parsed;
+    try {
+        parsed = JSON.parse(trimmed);
+    }
+    catch {
+        return [];
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+        return [];
+    const entries = new Map();
+    for (const [rawUrl, policy] of Object.entries(parsed)) {
+        if (!policy || typeof policy !== 'object' || Array.isArray(policy))
+            continue;
+        const record = policy;
+        const read = record.read === true;
+        const write = record.write === true;
+        if (!read && !write)
+            continue;
+        const url = normalizeRelayUrl(rawUrl);
+        if (!url)
+            continue;
+        const entry = entries.get(url) ?? { url, read: false, write: false };
+        entry.read ||= read;
+        entry.write ||= write;
+        entries.set(url, entry);
+    }
+    return [...entries.values()].sort((a, b) => a.url < b.url ? -1 : a.url > b.url ? 1 : 0);
+}
+function isNewerReplaceable(candidate, current) {
+    return candidate.created_at > current.created_at
+        || candidate.created_at === current.created_at && candidate.id < current.id;
+}
+function collectAuthorCandidates(events, authors, use, maxRelaysPerAuthor, exclude, fallbackToContactList) {
+    const counted = authors && new Set(authors);
+    const excluded = new Set([...exclude ?? []].map(url => normalizeRelayUrl(url) ?? url));
+    const newestNip65 = new Map();
+    const newestContact = new Map();
+    for (const event of events) {
+        if (counted && !counted.has(event.pubkey))
+            continue;
+        if (event.kind === RELAY_LIST_KIND) {
+            const current = newestNip65.get(event.pubkey);
+            if (!current || isNewerReplaceable(event, current))
+                newestNip65.set(event.pubkey, event);
+        }
+        else if (fallbackToContactList && event.kind === CONTACT_LIST_KIND) {
+            const current = newestContact.get(event.pubkey);
+            if (!current || isNewerReplaceable(event, current))
+                newestContact.set(event.pubkey, event);
+        }
+    }
+    const allAuthors = new Set(newestNip65.keys());
+    if (fallbackToContactList)
+        for (const pubkey of newestContact.keys())
+            allAuthors.add(pubkey);
+    const announcers = new Map();
+    for (const pubkey of allAuthors) {
+        const nip65 = newestNip65.get(pubkey);
+        const contact = newestContact.get(pubkey);
+        const entries = nip65 ? relayListEntries(nip65) : contact ? legacyContactRelayEntries(contact) : [];
+        if (entries.length > maxRelaysPerAuthor)
+            continue;
+        for (const entry of entries) {
+            if (!entry[use] || excluded.has(entry.url))
+                continue;
+            const set = announcers.get(entry.url);
+            if (set)
+                set.add(pubkey);
+            else
+                announcers.set(entry.url, new Set([pubkey]));
+        }
+    }
+    return announcers;
+}
 /**
  * Rank relays by how many of the given authors currently announce them. Only each
  * author's newest list counts. The result is a suggestion: nothing here connects
@@ -46,32 +129,7 @@ export function rankRelays(events, options = {}) {
     const minAuthors = bound(options.minAuthors ?? 3, 'minAuthors');
     const maxRelaysPerAuthor = bound(options.maxRelaysPerAuthor ?? 10, 'maxRelaysPerAuthor');
     const limit = options.limit === undefined ? Infinity : bound(options.limit, 'limit');
-    const counted = options.authors && new Set(options.authors);
-    const excluded = new Set([...options.exclude ?? []].map(url => normalizeRelayUrl(url) ?? url));
-    const newest = new Map();
-    for (const event of events) {
-        if (event.kind !== RELAY_LIST_KIND || counted && !counted.has(event.pubkey))
-            continue;
-        const current = newest.get(event.pubkey);
-        if (!current || event.created_at > current.created_at
-            || event.created_at === current.created_at && event.id < current.id)
-            newest.set(event.pubkey, event);
-    }
-    const announcers = new Map();
-    for (const event of newest.values()) {
-        const entries = relayListEntries(event);
-        if (entries.length > maxRelaysPerAuthor)
-            continue;
-        for (const entry of entries) {
-            if (!entry[use] || excluded.has(entry.url))
-                continue;
-            const authors = announcers.get(entry.url);
-            if (authors)
-                authors.add(event.pubkey);
-            else
-                announcers.set(entry.url, new Set([event.pubkey]));
-        }
-    }
+    const announcers = collectAuthorCandidates(events, options.authors, use, maxRelaysPerAuthor, options.exclude, options.fallbackToContactList ?? false);
     const ranked = [...announcers].filter(([, authors]) => authors.size >= minAuthors)
         .sort(([a, x], [b, y]) => y.size - x.size || (a < b ? -1 : 1));
     if (options.order !== 'coverage')
@@ -98,6 +156,55 @@ export function rankRelays(events, options = {}) {
         cover.push({ url: best[0], authors: best[1].size });
     }
     return cover;
+}
+/**
+ * Build a bounded, deterministic per-author and per-relay outbox/inbox plan
+ * using greedy coverage. Pure: never opens connections or mutates relay config.
+ */
+export function planAuthorRelays(events, options = {}) {
+    const use = options.use ?? 'write';
+    const relaysPerAuthor = bound(options.relaysPerAuthor ?? 2, 'relaysPerAuthor');
+    const maxRelays = bound(options.maxRelays ?? 24, 'maxRelays');
+    const maxRelaysPerAuthor = bound(options.maxRelaysPerAuthor ?? 10, 'maxRelaysPerAuthor');
+    const announcers = collectAuthorCandidates(events, options.authors, use, maxRelaysPerAuthor, options.exclude, options.fallbackToContactList ?? false);
+    const candidates = [...announcers].sort(([a, x], [b, y]) => y.size - x.size || (a < b ? -1 : 1));
+    const used = new Set();
+    const relays = [];
+    const byRelay = {};
+    const byAuthor = {};
+    while (relays.length < maxRelays) {
+        let bestIdx = -1, bestGain = 0;
+        for (let i = 0; i < candidates.length; i++) {
+            if (used.has(i))
+                continue;
+            let gain = 0;
+            for (const author of candidates[i][1]) {
+                if ((byAuthor[author]?.length ?? 0) < relaysPerAuthor)
+                    gain++;
+            }
+            if (gain > bestGain) {
+                bestGain = gain;
+                bestIdx = i;
+            }
+        }
+        if (bestIdx === -1)
+            break;
+        used.add(bestIdx);
+        const [url, authors] = candidates[bestIdx];
+        const assigned = [];
+        for (const author of [...authors].sort()) {
+            const list = byAuthor[author] ?? (byAuthor[author] = []);
+            if (list.length < relaysPerAuthor) {
+                list.push(url);
+                assigned.push(author);
+            }
+        }
+        if (assigned.length) {
+            relays.push(url);
+            byRelay[url] = assigned;
+        }
+    }
+    return { relays, byRelay, byAuthor };
 }
 function bound(value, name) {
     if (!Number.isSafeInteger(value) || value < 1)

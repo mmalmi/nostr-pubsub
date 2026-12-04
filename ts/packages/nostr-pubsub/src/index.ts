@@ -238,8 +238,10 @@ export {
 } from './private-relay-publisher.js';
 export { isRelayDiscoveryFilter, splitRelayDiscoveryFilters } from './discovery-scope.js';
 export {
-  normalizeRelayUrl, rankRelays, relayListEntries, MAX_RELAY_URL_LENGTH, RELAY_LIST_KIND,
-  type RankedRelay, type RelayListEntry, type RelayListUse, type RelayRankOptions,
+  legacyContactRelayEntries, normalizeRelayUrl, planAuthorRelays, rankRelays, relayListEntries,
+  CONTACT_LIST_KIND, MAX_RELAY_URL_LENGTH, RELAY_LIST_KIND,
+  type AuthorRelayPlan, type AuthorRelayPlanOptions, type RankedRelay, type RelayListEntry,
+  type RelayListUse, type RelayRankOptions,
 } from './relay-lists.js';
 export { MemoryEventStore, selectStoredEvents, storeRuntimeEvent } from './runtime-store.js';
 export type {

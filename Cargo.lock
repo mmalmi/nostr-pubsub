@@ -2526,7 +2526,7 @@ dependencies = [
 
 [[package]]
 name = "nostr-pubsub"
-version = "0.1.25"
+version = "0.1.26"
 dependencies = [
  "async-trait",
  "nostr",

@@ -27,7 +27,7 @@ export { fipsInvWantTcpCapabilityName, fipsInvWantTcpPeerOrderKey, type FipsInvW
 export { NostrRuntime, createNostrRuntime } from './runtime.js';
 export { createPrivateRelayPublisher, isPrivateRelayEvent, publicationLaneStore, type PrivatePublicationSource, type PrivateRelayPublisher, type PrivateRelayPublisherOptions, } from './private-relay-publisher.js';
 export { isRelayDiscoveryFilter, splitRelayDiscoveryFilters } from './discovery-scope.js';
-export { normalizeRelayUrl, rankRelays, relayListEntries, MAX_RELAY_URL_LENGTH, RELAY_LIST_KIND, type RankedRelay, type RelayListEntry, type RelayListUse, type RelayRankOptions, } from './relay-lists.js';
+export { legacyContactRelayEntries, normalizeRelayUrl, planAuthorRelays, rankRelays, relayListEntries, CONTACT_LIST_KIND, MAX_RELAY_URL_LENGTH, RELAY_LIST_KIND, type AuthorRelayPlan, type AuthorRelayPlanOptions, type RankedRelay, type RelayListEntry, type RelayListUse, type RelayRankOptions, } from './relay-lists.js';
 export { MemoryEventStore, selectStoredEvents, storeRuntimeEvent } from './runtime-store.js';
 export type { NostrRuntimeOptions, RuntimeCacheMode, RuntimeCompletion, RuntimeEventInfo, RuntimeEventStore, RuntimeMetrics, RuntimeOutboxEntry, RuntimePendingScope, RuntimePublishOptions, RuntimePublishResult, RuntimeQueryOptions, RuntimeQueryResult, RuntimeRelayStats, RuntimeReconciliationOptions, RuntimeSource, RuntimeSubscribeOptions, RuntimeSubscription, RuntimeSubscriptionHandlers, } from './runtime-types.js';
 export { createAnonymousFipsPublisher, createAnonymousFipsDiscovery, type AnonymousFipsEndpoint, type AnonymousFipsOptions } from './anonymous-fips.js';

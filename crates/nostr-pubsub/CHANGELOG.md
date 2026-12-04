@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.26 - 2026-12-04
+
+- Add pure NIP-65 (`kind: 10002`) and optional legacy `kind: 3` relay-list parsing, public URL/IP validation, popularity/coverage ranking, and greedy per-author outbox/inbox planning (`normalize_relay_url`, `is_public_ip`, `relay_list_entries`, `legacy_contact_relay_entries`, `rank_relays`, `plan_author_relays`) with matching TypeScript helpers (`legacyContactRelayEntries`, `planAuthorRelays`). Nothing dials suggested relays without caller opt-in.
+
 ## 0.1.25 - 2026-12-03
 
 - Harden `FileEventBus`, `InvWantMesh`, `RetainedEvents`, subscription store, and router security boundaries.

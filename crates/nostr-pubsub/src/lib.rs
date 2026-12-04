@@ -17,6 +17,7 @@ mod live_routes;
 mod memory;
 mod mesh;
 mod pagination;
+mod relay_lists;
 mod retained;
 #[cfg(feature = "file-store")]
 mod file_store;
@@ -32,6 +33,7 @@ pub use live_routes::*;
 pub use memory::*;
 pub use mesh::*;
 pub use pagination::*;
+pub use relay_lists::*;
 pub use retained::*;
 pub use router::*;
 pub use routes::*;

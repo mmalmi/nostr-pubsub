@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeRelayUrl, rankRelays, relayListEntries, type NostrEvent } from '../src/index.js';
+import {
+  legacyContactRelayEntries, normalizeRelayUrl, planAuthorRelays, rankRelays, relayListEntries,
+  type NostrEvent,
+} from '../src/index.js';
 
 let serial = 0;
 const key = (name: string) => name.repeat(64);
@@ -92,5 +95,63 @@ describe('relay ranking', () => {
   it('rejects invalid bounds', () => {
     for (const options of [{ minAuthors: 0 }, { maxRelaysPerAuthor: 1.5 }, { limit: 0 }])
       expect(() => rankRelays([], options)).toThrow(RangeError);
+    for (const options of [{ relaysPerAuthor: 0 }, { maxRelays: 0 }, { maxRelaysPerAuthor: 0 }])
+      expect(() => planAuthorRelays([], options)).toThrow(RangeError);
+  });
+});
+
+describe('legacy kind-3 parsing and outbox author planning', () => {
+  function contacts(author: string, content: string, created_at = 1_700_000_000): NostrEvent {
+    return {
+      kind: 3, pubkey: key(author), created_at, tags: [], content, sig: '',
+      id: (++serial).toString(16).padStart(64, '0'),
+    };
+  }
+
+  it('parses legacy kind-3 content JSON and ignores invalid entries', () => {
+    const event = contacts('a', JSON.stringify({
+      'WSS://Legacy.Example.com/': { read: false, write: true },
+      'wss://read.example.com': { read: true, write: false },
+      'wss://127.0.0.1': { read: true, write: true },
+      'wss://disabled.example.com': { read: false, write: false },
+    }));
+    expect(legacyContactRelayEntries(event)).toEqual([
+      { url: 'wss://legacy.example.com', read: false, write: true },
+      { url: 'wss://read.example.com', read: true, write: false },
+    ]);
+    expect(legacyContactRelayEntries(contacts('a', 'not-json'))).toEqual([]);
+  });
+
+  it('plans bounded per-author write relays with greedy coverage and optional kind-3 fallback', () => {
+    const core = 'wss://core.example.com';
+    const shared = 'wss://shared.example.com';
+    const second = 'wss://second.example.com';
+    const niche = 'wss://niche.example.com';
+    const stale = 'wss://stale.example.com';
+    const legacy = 'wss://legacy.example.com';
+
+    const events = [
+      list('a', [core, [shared, 'write'], second, niche], 200),
+      list('b', [shared, [second, 'write'], [niche, 'read']], 200),
+      // `c` has a NIP-65 with only core relay; older kind 3 must not override NIP-65.
+      list('c', [[core, 'write']], 300),
+      contacts('c', JSON.stringify({ [stale]: { read: true, write: true } }), 100),
+      // `d` has no kind 10002, only legacy kind 3.
+      contacts('d', JSON.stringify({ [`${legacy}/`]: { read: false, write: true }, 'wss://ro.example.com': { read: true, write: false } }), 150),
+    ];
+
+    const plan = planAuthorRelays(events, {
+      relaysPerAuthor: 2,
+      maxRelays: 10,
+      exclude: ['WSS://CORE.example.com/'],
+      fallbackToContactList: true,
+    });
+
+    expect(plan.relays).toEqual([second, shared, legacy]);
+    expect(plan.byAuthor[key('a')]).toEqual([second, shared]);
+    expect(plan.byAuthor[key('b')]).toEqual([second, shared]);
+    expect(plan.byAuthor[key('c')]).toBeUndefined();
+    expect(plan.byAuthor[key('d')]).toEqual([legacy]);
+    expect(plan.byRelay[legacy]).toEqual([key('d')]);
   });
 });

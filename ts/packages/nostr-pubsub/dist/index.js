@@ -26,7 +26,7 @@ export { fipsInvWantTcpCapabilityName, fipsInvWantTcpPeerOrderKey, } from './fip
 export { NostrRuntime, createNostrRuntime } from './runtime.js';
 export { createPrivateRelayPublisher, isPrivateRelayEvent, publicationLaneStore, } from './private-relay-publisher.js';
 export { isRelayDiscoveryFilter, splitRelayDiscoveryFilters } from './discovery-scope.js';
-export { normalizeRelayUrl, rankRelays, relayListEntries, MAX_RELAY_URL_LENGTH, RELAY_LIST_KIND, } from './relay-lists.js';
+export { legacyContactRelayEntries, normalizeRelayUrl, planAuthorRelays, rankRelays, relayListEntries, CONTACT_LIST_KIND, MAX_RELAY_URL_LENGTH, RELAY_LIST_KIND, } from './relay-lists.js';
 export { MemoryEventStore, selectStoredEvents, storeRuntimeEvent } from './runtime-store.js';
 export { createAnonymousFipsPublisher, createAnonymousFipsDiscovery } from './anonymous-fips.js';
 export { createScopedFipsSource } from './scoped-fips-source.js';
