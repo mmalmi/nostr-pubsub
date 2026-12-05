@@ -32,36 +32,74 @@ export class RateLimitAwarePool extends AbstractSimplePool {
     observers;
     constructor(options = {}) {
         const observers = new Map();
-        const Socket = options.websocketImplementation ?? globalThis.WebSocket;
-        super({
-            maxWaitForConnection: 3000, verifyEvent, ...options,
-            websocketImplementation: Socket && class extends Socket {
+        const { shouldProcessMessage, ...poolOptions } = options;
+        const Socket = poolOptions.websocketImplementation ?? globalThis.WebSocket;
+        const protoDesc = Socket && shouldProcessMessage ? findPropertyDescriptor(Socket.prototype, 'onmessage') : undefined;
+        const attachRateLimit = (socket, url) => {
+            socket.addEventListener?.('message', ({ data }) => {
+                if (!observers.size || typeof data !== 'string' || !/^\s*\[\s*"(OK|CLOSED)"/.test(data))
+                    return;
+                let frame;
+                try {
+                    frame = JSON.parse(data);
+                }
+                catch {
+                    return;
+                }
+                const [type, id] = frame;
+                if (typeof id !== 'string' || (type === 'OK' && frame[2] !== false))
+                    return;
+                const waiting = observers.get(replyKey(String(url), type, id));
+                if (!waiting)
+                    return;
+                const error = type === 'CLOSED' ? parseRelayRateLimit(String(url), frame[2], frame[3])
+                    : parseRelayRateLimit(String(url), frame[3], frame[4]);
+                if (error)
+                    for (const notify of waiting)
+                        notify(error);
+            });
+        };
+        const gate = shouldProcessMessage;
+        const WrappedSocket = !Socket ? undefined : !gate
+            ? class extends Socket {
                 constructor(url, protocols) {
                     super(url, protocols);
-                    this.addEventListener?.('message', ({ data }) => {
-                        if (!observers.size || typeof data !== 'string' || !/^\s*\[\s*"(OK|CLOSED)"/.test(data))
-                            return;
-                        let frame;
-                        try {
-                            frame = JSON.parse(data);
-                        }
-                        catch {
-                            return;
-                        }
-                        const [type, id] = frame;
-                        if (typeof id !== 'string' || (type === 'OK' && frame[2] !== false))
-                            return;
-                        const waiting = observers.get(replyKey(String(url), type, id));
-                        if (!waiting)
-                            return;
-                        const error = type === 'CLOSED' ? parseRelayRateLimit(String(url), frame[2], frame[3])
-                            : parseRelayRateLimit(String(url), frame[3], frame[4]);
-                        if (error)
-                            for (const notify of waiting)
-                                notify(error);
-                    });
+                    attachRateLimit(this, url);
                 }
-            },
+            }
+            : protoDesc?.set
+                ? class extends Socket {
+                    _rawOnMessage = null;
+                    constructor(url, protocols) {
+                        super(url, protocols);
+                        attachRateLimit(this, url);
+                    }
+                    get onmessage() {
+                        return this._rawOnMessage;
+                    }
+                    set onmessage(handler) {
+                        this._rawOnMessage = handler;
+                        super.onmessage = handler ? wrapRawGate(handler, gate) : null;
+                    }
+                }
+                : class extends Socket {
+                    constructor(url, protocols) {
+                        super(url, protocols);
+                        let wrapped = null;
+                        Object.defineProperty(this, 'onmessage', {
+                            configurable: true,
+                            enumerable: true,
+                            get: () => wrapped,
+                            set: (handler) => {
+                                wrapped = handler ? wrapRawGate(handler, gate) : null;
+                            },
+                        });
+                        attachRateLimit(this, url);
+                    }
+                };
+        super({
+            maxWaitForConnection: 3000, verifyEvent, ...poolOptions,
+            websocketImplementation: WrappedSocket,
         });
         this.observers = observers;
     }
@@ -93,4 +131,21 @@ export async function withPublishRateLimit(pool, url, id, publish) {
     catch (error) {
         throw finish(error) ?? error;
     }
+}
+function findPropertyDescriptor(obj, prop) {
+    let current = obj;
+    while (current) {
+        const desc = Object.getOwnPropertyDescriptor(current, prop);
+        if (desc)
+            return desc;
+        current = Object.getPrototypeOf(current);
+    }
+    return undefined;
+}
+function wrapRawGate(handler, gate) {
+    return function (ev) {
+        if (typeof ev.data === 'string' && !gate(ev.data))
+            return;
+        return handler.call(this, ev);
+    };
 }

@@ -1,6 +1,8 @@
 import { RateLimitAwarePool, withPublishRateLimit } from './relay-rate-limit.js';
 import { verifyEvent } from './verify.js';
-import { matchNostrFilter, subscriptionFiltersMatch } from './filter.js';
+import { compileNostrFilter, matchCompiledFilter, matchCompiledFilterHeader } from './filter.js';
+import { extractRawEventHeader, isRawEventShape, predicateChecker, resolvePredicate } from './raw-event-filter.js';
+import { RuntimeInterests } from './runtime-interests.js';
 import { verifyNostrEvent, validateQueryOptions } from './types.js';
 import { RuntimeReconciliation } from './runtime-reconciliation.js';
 import { abortError, expired, selectStoredEvents } from './runtime-store.js';
@@ -14,6 +16,7 @@ export class RuntimeRelays {
     pool;
     verifier;
     reconciliation;
+    rawGates = new Map();
     relays;
     batches = new Set();
     transientQueries = new Set();
@@ -35,8 +38,18 @@ export class RuntimeRelays {
         this.pool = new RateLimitAwarePool({
             maxWaitForConnection: options.historyTimeoutMs ?? 3000,
             websocketImplementation: options.websocketImplementation,
-            // Defer cryptographic verification until after per-subscription filter & beforeVerify checks.
+            // Defer cryptographic verification until after compiled filter & pre-verify checks.
             verifyEvent: isRawEventShape,
+            // Pre-parse raw WebSocket EVENT frames against compiled filter headers and beforeParse.
+            shouldProcessMessage: (data) => {
+                if (!this.rawGates.size)
+                    return true;
+                const header = extractRawEventHeader(data);
+                if (!header)
+                    return true;
+                const gate = this.rawGates.get(header.subId);
+                return gate ? gate(header, data) : true;
+            },
             // Own reconnect so replay overlaps the last timestamp instead of skipping its second.
             enableReconnect: false,
             // Authenticate explicitly below. nostr-tools' fire-and-forget automatic
@@ -52,7 +65,8 @@ export class RuntimeRelays {
     transientCount() { return this.transientQueries.size; }
     async queryTransient(relay, filters, options) {
         validateQueryOptions(options);
-        const beforeVerify = resolveBeforeVerify(options.beforeVerify, this.options.beforeVerify);
+        const beforeParse = resolvePredicate(options.beforeParse, this.options.beforeParse, 'beforeParse');
+        const beforeVerify = resolvePredicate(options.beforeVerify, this.options.beforeVerify, 'beforeVerify');
         if (options.signal?.aborted)
             throw abortError(options.signal.reason);
         if (filters.length === 0)
@@ -94,18 +108,18 @@ export class RuntimeRelays {
                     events.set(event.id, event);
             }, (_source, complete, error) => {
                 finish(complete ? 'eose' : events.size ? 'closed' : 'unavailable', error);
-            }, { relays: [url], isolated: true, transient: true, beforeVerify });
+            }, { relays: [url], isolated: true, transient: true, beforeParse, beforeVerify });
             const timer = setTimeout(() => finish('timeout'), Math.min(MAX_TIMER_MS, Math.max(0, deadline - Date.now())));
             this.transientQueries.add(onClose);
             options.signal?.addEventListener('abort', onAbort, { once: true });
         });
     }
-    subscribe(filters, event, state, { relays, isolated = false, transient = false, beforeVerify } = {}) {
+    subscribe(filters, event, state, { relays, isolated = false, transient = false, beforeParse, beforeVerify } = {}) {
         if (this.stopped)
             throw new Error('Nostr runtime is closed');
         if (filters.length > this.maxFilters || jsonBytes(filters) > this.maxBytes)
             throw new RangeError('Nostr subscription exceeds filter batch bounds');
-        const entry = { isolated, transient, relays: relays === undefined ? undefined : normalizeRelays(relays), filters: structuredClone(filters), beforeVerify, event, state, closed: false };
+        const entry = { isolated, transient, relays: relays === undefined ? undefined : normalizeRelays(relays), filters: structuredClone(filters), beforeParse, beforeVerify, event, state, closed: false };
         this.pending.push(entry);
         if (!this.timer)
             this.timer = setTimeout(() => this.flush(), this.options.batchWindowMs ?? 10);
@@ -171,6 +185,7 @@ export class RuntimeRelays {
         this.pending = [];
         for (const batch of [...this.batches])
             this.closeBatch(batch);
+        this.rawGates.clear();
         this.reconciliation?.close();
         this.pool.destroy();
     }
@@ -241,29 +256,90 @@ export class RuntimeRelays {
             if (!current())
                 return;
             const transient = batch.entries[0].transient;
-            const original = uniqueFilters(batch.entries);
-            const keys = original.map(filterKey);
+            const { original, keys, compiled, owners } = indexBatchFilters(batch.entries);
+            if (!original.length)
+                return;
+            const batchIndex = original.length > 4 ? buildBatchIndex(original) : undefined;
+            const allIndices = original.map((_, index) => index);
             const filters = original.map((filter, index) => {
                 const latest = link.latest.get(keys[index]);
                 return link.eosed && latest !== undefined
                     ? { ...filter, since: Math.max(filter.since ?? 0, latest - 1) }
                     : structuredClone(filter);
             });
-            // prepareSubscription is public. Sending REQ ourselves avoids nostr-tools' timer
-            // which labels a timeout as EOSE; only a relay's actual EOSE is complete here.
+            const subId = `pubsub-${++this.serial}`;
+            let lastRawCheck;
+            const rawGate = (header, rawJson) => {
+                if (!current())
+                    return false;
+                const indices = batchIndex ? batchIndex.candidatesForHeader(header) : allIndices;
+                let matchedAnyHeader = false;
+                let check;
+                for (const idx of indices) {
+                    if (!matchCompiledFilterHeader(compiled[idx], header))
+                        continue;
+                    const filterOwners = owners[idx];
+                    for (let j = 0; j < filterOwners.length; j++) {
+                        const entry = filterOwners[j];
+                        if (entry.closed)
+                            continue;
+                        matchedAnyHeader = true;
+                        const fn = entry.beforeParse;
+                        if (!fn) {
+                            lastRawCheck = check ? { id: header.id, pubkey: header.pubkey, kind: header.kind, created_at: header.created_at, check } : undefined;
+                            return true;
+                        }
+                        if ((check ??= predicateChecker(header, this.options.onError, rawJson))(fn)) {
+                            lastRawCheck = { id: header.id, pubkey: header.pubkey, kind: header.kind, created_at: header.created_at, check };
+                            return true;
+                        }
+                    }
+                }
+                lastRawCheck = undefined;
+                if (matchedAnyHeader)
+                    this.hooks.onFiltered?.();
+                return false;
+            };
+            // prepareSubscription is public. Pass [{}] so nostr-tools skips its O(n)/O(t*v)
+            // matchFilters while our compiled, indexed matcher owns exact NIP-01 filtering,
+            // and send the real REQ filters directly on the wire.
             const deliver = (raw) => {
                 if (!current())
                     return;
+                const prevRaw = lastRawCheck;
+                lastRawCheck = undefined;
+                let parseCheck = prevRaw && prevRaw.id === raw.id && prevRaw.pubkey === raw.pubkey && prevRaw.kind === raw.kind && prevRaw.created_at === raw.created_at
+                    ? prevRaw.check
+                    : undefined;
+                let verifyCheck;
+                const indices = batchIndex ? batchIndex.candidates(raw) : allIndices;
+                const matchedFilters = [];
                 const targets = [];
+                let seenTarget;
+                let targetSet;
                 let matchedAnyFilter = false;
-                let check;
-                for (const entry of batch.entries) {
-                    if (entry.closed || !subscriptionFiltersMatch(entry.filters, raw))
+                for (const idx of indices) {
+                    if (!matchCompiledFilter(compiled[idx], raw))
                         continue;
-                    matchedAnyFilter = true;
-                    if (entry.beforeVerify && !(check ??= beforeVerifyChecker(raw, this.options.onError))(entry.beforeVerify))
-                        continue;
-                    targets.push(entry);
+                    matchedFilters.push(idx);
+                    const filterOwners = owners[idx];
+                    for (let j = 0; j < filterOwners.length; j++) {
+                        const entry = filterOwners[j];
+                        if (entry.closed || entry === seenTarget || targetSet?.has(entry))
+                            continue;
+                        matchedAnyFilter = true;
+                        if (entry.beforeParse && !(parseCheck ??= predicateChecker(raw, this.options.onError))(entry.beforeParse))
+                            continue;
+                        if (entry.beforeVerify && !(verifyCheck ??= predicateChecker(raw, this.options.onError))(entry.beforeVerify))
+                            continue;
+                        if (seenTarget === undefined)
+                            seenTarget = entry;
+                        else if (targetSet === undefined)
+                            targetSet = new Set([seenTarget, entry]);
+                        else
+                            targetSet.add(entry);
+                        targets.push(entry);
+                    }
                 }
                 if (!targets.length) {
                     if (matchedAnyFilter)
@@ -279,17 +355,17 @@ export class RuntimeRelays {
                     return;
                 }
                 const nowSeconds = Math.floor(Date.now() / 1000);
-                for (const [index, filter] of original.entries())
-                    if (matchNostrFilter(filter, event)) {
-                        const key = keys[index];
-                        link.latest.set(key, Math.max(link.latest.get(key) ?? 0, Math.min(event.created_at, nowSeconds)));
-                    }
-                for (const entry of targets)
-                    if (!entry.closed)
-                        entry.event(event, url);
+                for (let i = 0; i < matchedFilters.length; i++) {
+                    const key = keys[matchedFilters[i]];
+                    link.latest.set(key, Math.max(link.latest.get(key) ?? 0, Math.min(event.created_at, nowSeconds)));
+                }
+                for (let i = 0; i < targets.length; i++)
+                    if (!targets[i].closed)
+                        targets[i].event(event, url);
             };
-            const subscription = relay.prepareSubscription(filters, {
-                id: `pubsub-${++this.serial}`,
+            this.rawGates.set(subId, rawGate);
+            const subscription = relay.prepareSubscription([{}], {
+                id: subId,
                 onevent: deliver,
                 oneose: () => {
                     if (!current())
@@ -302,6 +378,7 @@ export class RuntimeRelays {
                             entry.state(url, true);
                 },
                 onclose: (reason) => {
+                    this.rawGates.delete(subId);
                     if (!current())
                         return;
                     if (!transient && reason.startsWith('auth-required:') && this.options.signAuthEvent && !link.authenticating) {
@@ -320,11 +397,14 @@ export class RuntimeRelays {
             });
             relay.ongoingOperations++;
             relay.idleSince = undefined;
-            link.close = () => { if (relay.openSubs.has(subscription.id))
-                subscription.close('Nostr runtime subscription closed'); };
+            link.close = () => {
+                this.rawGates.delete(subId);
+                if (relay.openSubs.has(subscription.id))
+                    subscription.close('Nostr runtime subscription closed');
+            };
             await relay.send(JSON.stringify(['REQ', subscription.id, ...filters]));
             if (current() && !transient && this.reconciliation) {
-                const reconcilable = uniqueFilters(batch.entries.filter((entry) => !entry.closed && !entry.beforeVerify));
+                const reconcilable = uniqueFilters(batch.entries.filter((entry) => !entry.closed && !entry.beforeParse && !entry.beforeVerify));
                 if (reconcilable.length) {
                     const stop = this.reconciliation.start(relay, reconcilable, deliver);
                     const close = link.close;
@@ -374,6 +454,39 @@ function uniqueFilters(entries) {
             for (const filter of entry.filters)
                 filters.set(filterKey(filter), filter);
     return [...filters.values()];
+}
+function indexBatchFilters(entries) {
+    const byKey = new Map();
+    const original = [];
+    const keys = [];
+    const compiled = [];
+    const owners = [];
+    for (const entry of entries) {
+        if (entry.closed)
+            continue;
+        for (const filter of entry.filters) {
+            const key = filterKey(filter);
+            let index = byKey.get(key);
+            if (index === undefined) {
+                index = original.length;
+                byKey.set(key, index);
+                original.push(filter);
+                keys.push(key);
+                compiled.push(compileNostrFilter(filter));
+                owners.push([entry]);
+            }
+            else if (!owners[index].includes(entry)) {
+                owners[index].push(entry);
+            }
+        }
+    }
+    return { original, keys, compiled, owners };
+}
+function buildBatchIndex(filters) {
+    const index = new RuntimeInterests();
+    for (let i = 0; i < filters.length; i++)
+        index.add(i, [filters[i]]);
+    return index;
 }
 export function filterKey(filter) {
     return JSON.stringify(Object.fromEntries(Object.entries(filter).filter(([, value]) => value !== undefined).sort(([a], [b]) => a.localeCompare(b))));
@@ -452,62 +565,4 @@ export function boundedVerifier(verify) {
         }
         return true;
     };
-}
-export function resolveBeforeVerify(override, fallback) {
-    if (override === null)
-        return undefined;
-    const candidate = override ?? fallback;
-    if (candidate !== undefined && typeof candidate !== 'function') {
-        throw new TypeError('beforeVerify must be a function, null, or undefined');
-    }
-    return candidate;
-}
-export function allowBeforeVerify(predicate, event, onError) {
-    try {
-        return Boolean(predicate(event));
-    }
-    catch (error) {
-        try {
-            onError?.(error instanceof Error ? error : new Error(String(error)));
-        }
-        catch { /* consumer errors do not stop network processing */ }
-        return false;
-    }
-}
-export function beforeVerifyChecker(event, onError) {
-    let firstFn;
-    let firstOk = false;
-    let extra;
-    return (predicate) => {
-        if (predicate === firstFn)
-            return firstOk;
-        if (extra?.has(predicate))
-            return extra.get(predicate);
-        const ok = allowBeforeVerify(predicate, event, onError);
-        if (firstFn === undefined) {
-            firstFn = predicate;
-            firstOk = ok;
-        }
-        else
-            (extra ??= new Map([[firstFn, firstOk]])).set(predicate, ok);
-        return ok;
-    };
-}
-function isRawEventShape(event) {
-    if (event === null || typeof event !== 'object')
-        return false;
-    const candidate = event;
-    if (typeof candidate.id !== 'string' || candidate.id.length !== 64
-        || typeof candidate.pubkey !== 'string' || candidate.pubkey.length !== 64
-        || typeof candidate.sig !== 'string' || candidate.sig.length !== 128
-        || typeof candidate.content !== 'string'
-        || !Number.isSafeInteger(candidate.created_at) || candidate.created_at < 0
-        || !Number.isSafeInteger(candidate.kind) || candidate.kind < 0 || candidate.kind > 65_535
-        || !Array.isArray(candidate.tags))
-        return false;
-    const tags = candidate.tags;
-    for (let i = 0; i < tags.length; i++)
-        if (!Array.isArray(tags[i]))
-            return false;
-    return true;
 }

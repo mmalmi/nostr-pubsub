@@ -1,4 +1,4 @@
-import { matchNostrFilter } from './filter.js';
+import { compileNostrFilter, matchCompiledFilter } from './filter.js';
 import type { NostrEvent, NostrFilter, QueryOptions } from './types.js';
 import type { RuntimeEventStore, RuntimeOutboxEntry } from './runtime-types.js';
 
@@ -12,11 +12,13 @@ export function selectStoredEvents(events: Iterable<NostrEvent>, filters: NostrF
   const result = new Map<string, NostrEvent>();
   for (const filter of filters) {
     if (filter.limit !== undefined && (!Number.isSafeInteger(filter.limit) || filter.limit <= 0)) continue;
+    const compiled = compileNostrFilter(filter);
+    if (compiled.empty) continue;
     let count = 0;
     for (const event of ordered) {
       if (options.signal?.aborted) throw abortError(options.signal.reason);
       if (filter.limit !== undefined && count >= filter.limit) break;
-      if (matchNostrFilter(filter, event)) { result.set(event.id, event); count++; }
+      if (matchCompiledFilter(compiled, event)) { result.set(event.id, event); count++; }
     }
   }
   const values = [...result.values()];
@@ -166,6 +168,8 @@ export class MemoryEventStore implements RuntimeEventStore {
     if (options.signal?.aborted) throw abortError(options.signal.reason);
     const limit = filter.limit;
     if ((limit !== undefined && (!Number.isSafeInteger(limit) || limit <= 0)) || filter.ids?.length === 0 || filter.kinds?.length === 0 || filter.authors?.length === 0) return;
+    const compiled = compileNostrFilter(filter);
+    if (compiled.empty) return;
     const indexed = this.selectCandidates(filter);
     if (indexed !== undefined) {
       if (indexed.count === 0) return;
@@ -173,7 +177,7 @@ export class MemoryEventStore implements RuntimeEventStore {
         const matched: NostrEvent[] = [];
         for (const bucket of indexed.buckets) for (const entry of bucket) {
           if (options.signal?.aborted) throw abortError(options.signal.reason);
-          if ((entry.expiresAt === undefined || entry.expiresAt > nowSeconds) && matchNostrFilter(filter, entry.event)) matched.push(entry.event);
+          if ((entry.expiresAt === undefined || entry.expiresAt > nowSeconds) && matchCompiledFilter(compiled, entry.event)) matched.push(entry.event);
         }
         if (matched.length > 1) matched.sort(eventOrder);
         for (const event of limit === undefined ? matched : matched.slice(0, limit)) result.set(event.id, event);
@@ -190,7 +194,7 @@ export class MemoryEventStore implements RuntimeEventStore {
         if (options.signal?.aborted) throw abortError(options.signal.reason);
         const entry = block[index]!;
         if (hasSince && entry.event.created_at < filter.since!) return;
-        if ((entry.expiresAt === undefined || entry.expiresAt > nowSeconds) && matchNostrFilter(filter, entry.event)) {
+        if ((entry.expiresAt === undefined || entry.expiresAt > nowSeconds) && matchCompiledFilter(compiled, entry.event)) {
           result.set(entry.event.id, entry.event);
           if (limit !== undefined && ++count >= limit) return;
         }

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.49
+
+- Add `beforeParse?: (header: RuntimeEventHeader, rawJson?: string) => boolean` on `NostrRuntimeOptions` (instance default) and `RuntimeSubscribeOptions` / `RuntimeQueryOptions` / `RuntimeTransientQueryOptions` (per-subscription override, or `null` to opt out), evaluated directly on top-level event headers (`id`, `pubkey`, `kind`, `created_at`) and raw WebSocket JSON frames **before `JSON.parse`** via a sound zero-allocation scanner (`extractRawEventHeader`), skipping `JSON.parse` as well as cloning and crypto for rejected and out-of-filter relay events.
+- Optimize NIP-01 filter matching across `RuntimeRelays`, `NostrRuntime`, `MemoryEventStore`, and `RuntimeReconciliation`: bypass `nostr-tools`'s O(N)/O(T*V) `matchFilters` in `RuntimeRelays` and reconciliation fetches, precompile filters (`compileNostrFilter` / `matchCompiledFilter` / `matchCompiledFilterHeader`) with integer-first checks and zero-allocation small-tag scans, and replace string-concatenated `RuntimeInterests` bucket keys with typed maps for single-pass indexed batch dispatch.
+
 ## 0.5.48
 
 - Add optional `beforeVerify` pre-verification filter hook on `NostrRuntimeOptions` (instance default), `RuntimeSubscribeOptions` / `RuntimeQueryOptions`, and `RuntimeTransientQueryOptions` (per-subscription override, or `null` to opt out on a shared runtime). Incoming relay, custom `RuntimeSource`, and local-cache events rejected by `beforeVerify` skip cloning, serialization, SHA-256 hashing, Schnorr verification, and store admission without recording `verificationFailures` or errors; NIP-77 reconciliation is skipped for pre-filtered batches; `RuntimeMetrics.filteredEvents` tracks skipped events.

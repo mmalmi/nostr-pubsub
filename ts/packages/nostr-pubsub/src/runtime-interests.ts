@@ -1,38 +1,192 @@
+import type { EventHeaderFields } from './filter.js';
 import type { NostrEvent, NostrFilter } from './types.js';
+
+type Membership<T> = {
+  wildcard: boolean;
+  ids?: string[];
+  authors?: string[];
+  kinds?: number[];
+  tags?: Array<[string, string]>;
+  value: T;
+};
 
 /** Candidate dispatch index only; the caller still applies every original filter. */
 export class RuntimeInterests<T> {
-  private readonly buckets = new Map<string, Set<T>>();
-  private readonly memberships = new Map<T, Set<string>>();
-  add(value: T, filters: NostrFilter[]): void {
-    const keys = new Set(filters.flatMap(candidateKeys));
-    this.memberships.set(value, keys);
-    for (const key of keys) {
-      const bucket = this.buckets.get(key) ?? new Set<T>();
-      bucket.add(value); this.buckets.set(key, bucket);
+  private readonly wildcard = new Set<T>();
+  private readonly byId = new Map<string, Set<T>>();
+  private readonly byAuthor = new Map<string, Set<T>>();
+  private readonly byKind = new Map<number, Set<T>>();
+  private readonly byTag = new Map<string, Map<string, Set<T>>>();
+  private readonly memberships = new Map<T, Membership<T>>();
+
+  add(value: T, filters: readonly NostrFilter[]): void {
+    this.remove(value);
+    const membership: Membership<T> = { wildcard: false, value };
+    let idSet: Set<string> | undefined;
+    let authorSet: Set<string> | undefined;
+    let kindSet: Set<number> | undefined;
+    let tagPairs: Map<string, Set<string>> | undefined;
+
+    for (let i = 0; i < filters.length; i++) {
+      const filter = filters[i]!;
+      if (filter.ids?.length && filter.ids.every((id) => id.length === 64)) {
+        idSet ??= new Set();
+        for (const id of filter.ids) idSet.add(id);
+        continue;
+      }
+      const tagged = smallestTagEntry(filter);
+      if (tagged) {
+        tagPairs ??= new Map();
+        let vals = tagPairs.get(tagged[0]);
+        if (!vals) { vals = new Set(); tagPairs.set(tagged[0], vals); }
+        for (const v of tagged[1]) if (typeof v === 'string') vals.add(v);
+        continue;
+      }
+      if (filter.authors?.length && filter.authors.every((author) => author.length === 64)) {
+        authorSet ??= new Set();
+        for (const author of filter.authors) authorSet.add(author);
+        continue;
+      }
+      if (filter.kinds?.length) {
+        kindSet ??= new Set();
+        for (const kind of filter.kinds) kindSet.add(kind);
+        continue;
+      }
+      membership.wildcard = true;
     }
+
+    if (membership.wildcard) this.wildcard.add(value);
+    if (idSet?.size) {
+      membership.ids = [...idSet];
+      for (const id of membership.ids) addToBucket(this.byId, id, value);
+    }
+    if (authorSet?.size) {
+      membership.authors = [...authorSet];
+      for (const author of membership.authors) addToBucket(this.byAuthor, author, value);
+    }
+    if (kindSet?.size) {
+      membership.kinds = [...kindSet];
+      for (const kind of membership.kinds) addToBucket(this.byKind, kind, value);
+    }
+    if (tagPairs?.size) {
+      const list: Array<[string, string]> = [];
+      for (const [name, vals] of tagPairs) {
+        let nameMap = this.byTag.get(name);
+        if (!nameMap) { nameMap = new Map(); this.byTag.set(name, nameMap); }
+        for (const v of vals) {
+          addToBucket(nameMap, v, value);
+          list.push([name, v]);
+        }
+      }
+      membership.tags = list;
+    }
+    this.memberships.set(value, membership);
   }
+
   remove(value: T): void {
-    for (const key of this.memberships.get(value) ?? []) {
-      const bucket = this.buckets.get(key)!; bucket.delete(value);
-      if (!bucket.size) this.buckets.delete(key);
-    }
+    const membership = this.memberships.get(value);
+    if (!membership) return;
     this.memberships.delete(value);
+    if (membership.wildcard) this.wildcard.delete(value);
+    if (membership.ids) for (const id of membership.ids) removeFromBucket(this.byId, id, value);
+    if (membership.authors) for (const author of membership.authors) removeFromBucket(this.byAuthor, author, value);
+    if (membership.kinds) for (const kind of membership.kinds) removeFromBucket(this.byKind, kind, value);
+    if (membership.tags) {
+      for (const [name, v] of membership.tags) {
+        const nameMap = this.byTag.get(name);
+        if (nameMap) {
+          removeFromBucket(nameMap, v, value);
+          if (!nameMap.size) this.byTag.delete(name);
+        }
+      }
+    }
   }
-  candidates(event: NostrEvent): Set<T> {
-    const keys = ['*', `id:${event.id}`, `author:${event.pubkey}`, `kind:${event.kind}`];
-    for (const tag of event.tags) if (tag[0] && tag[1]) keys.push(`tag:${tag[0]}:${tag[1]}`);
-    const result = new Set<T>();
-    for (const key of keys) for (const value of this.buckets.get(key) ?? []) result.add(value);
-    return result;
+
+  /** Fast candidate set for a full event with zero string concatenation. */
+  candidates(event: NostrEvent): ReadonlySet<T> {
+    let single: Set<T> | undefined;
+    let combined: Set<T> | undefined;
+    const include = (bucket: Set<T> | undefined): void => {
+      if (!bucket || bucket.size === 0) return;
+      if (combined !== undefined) {
+        for (const item of bucket) combined.add(item);
+      } else if (single === undefined) {
+        single = bucket;
+      } else if (single !== bucket) {
+        combined = new Set(single);
+        for (const item of bucket) combined.add(item);
+      }
+    };
+
+    if (this.wildcard.size) include(this.wildcard);
+    if (this.byId.size) include(this.byId.get(event.id));
+    if (this.byAuthor.size) include(this.byAuthor.get(event.pubkey));
+    if (this.byKind.size) include(this.byKind.get(event.kind));
+    if (this.byTag.size) {
+      const tags = event.tags;
+      for (let i = 0; i < tags.length; i++) {
+        const tag = tags[i];
+        if (!Array.isArray(tag) || tag.length < 2) continue;
+        const nameMap = this.byTag.get(tag[0]!);
+        if (nameMap) include(nameMap.get(tag[1]!));
+      }
+    }
+    return combined ?? single ?? EMPTY_SET;
+  }
+
+  /** Candidate set for a pre-parse header (includes any tag-indexed entries since tags are not parsed yet). */
+  candidatesForHeader(header: EventHeaderFields): ReadonlySet<T> {
+    let single: Set<T> | undefined;
+    let combined: Set<T> | undefined;
+    const include = (bucket: Set<T> | undefined): void => {
+      if (!bucket || bucket.size === 0) return;
+      if (combined !== undefined) {
+        for (const item of bucket) combined.add(item);
+      } else if (single === undefined) {
+        single = bucket;
+      } else if (single !== bucket) {
+        combined = new Set(single);
+        for (const item of bucket) combined.add(item);
+      }
+    };
+
+    if (this.wildcard.size) include(this.wildcard);
+    if (this.byId.size) include(this.byId.get(header.id));
+    if (this.byAuthor.size) include(this.byAuthor.get(header.pubkey));
+    if (this.byKind.size) include(this.byKind.get(header.kind));
+    if (this.byTag.size) {
+      for (const nameMap of this.byTag.values()) {
+        for (const bucket of nameMap.values()) include(bucket);
+      }
+    }
+    return combined ?? single ?? EMPTY_SET;
   }
 }
-function candidateKeys(filter: NostrFilter): string[] {
-  if (filter.ids?.length && filter.ids.every((id) => id.length === 64)) return filter.ids.map((id) => `id:${id}`);
-  const tagged = Object.entries(filter).filter(([key, value]) => key.startsWith('#') && Array.isArray(value) && value.length)
-    .sort(([, a], [, b]) => (a as string[]).length - (b as string[]).length)[0];
-  if (tagged) return (tagged[1] as string[]).map((value) => `tag:${tagged[0].slice(1)}:${value}`);
-  if (filter.authors?.length && filter.authors.every((author) => author.length === 64)) return filter.authors.map((author) => `author:${author}`);
-  if (filter.kinds?.length) return filter.kinds.map((kind) => `kind:${kind}`);
-  return ['*'];
+
+const EMPTY_SET: ReadonlySet<never> = new Set();
+
+function addToBucket<K, T>(map: Map<K, Set<T>>, key: K, value: T): void {
+  let bucket = map.get(key);
+  if (!bucket) { bucket = new Set(); map.set(key, bucket); }
+  bucket.add(value);
+}
+
+function removeFromBucket<K, T>(map: Map<K, Set<T>>, key: K, value: T): void {
+  const bucket = map.get(key);
+  if (bucket && bucket.delete(value) && !bucket.size) map.delete(key);
+}
+
+function smallestTagEntry(filter: NostrFilter): [string, readonly unknown[]] | undefined {
+  let bestName: string | undefined;
+  let bestValues: readonly unknown[] | undefined;
+  for (const key in filter) {
+    if (!key.startsWith('#') || !Object.prototype.hasOwnProperty.call(filter, key)) continue;
+    const value = (filter as Record<string, unknown>)[key];
+    if (!Array.isArray(value) || value.length === 0) continue;
+    if (bestValues === undefined || value.length < bestValues.length) {
+      bestName = key.slice(1);
+      bestValues = value;
+    }
+  }
+  return bestName !== undefined && bestValues !== undefined ? [bestName, bestValues] : undefined;
 }

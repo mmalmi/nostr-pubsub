@@ -2,6 +2,22 @@ import type { NostrEvent, NostrFilter, QueryOptions, NostrEventVerifier } from '
 import type { NostrEventPublisher, NostrEventReader, NostrEventSubscriber } from './event-bus.js';
 
 export type RuntimeCacheMode = 'cache-first' | 'network-only' | 'cache-only';
+/** Unverified top-level event header fields extracted before `JSON.parse` on relay frames. */
+export interface RuntimeEventHeader {
+  readonly id: string;
+  readonly pubkey: string;
+  readonly kind: number;
+  readonly created_at: number;
+}
+/**
+ * Optional pre-parse filter evaluated on unverified top-level event header fields
+ * (`id`, `pubkey`, `kind`, `created_at`) and (for WebSocket relay frames) the raw
+ * unparsed JSON string before `JSON.parse`. Also runs before verification on
+ * non-relay sources and local cache (`rawJson` is `undefined` there).
+ * Returning `false` skips `JSON.parse`, cloning, and crypto; returning `true` never
+ * bypasses cryptographic verification.
+ */
+export type RuntimeBeforeParse = (header: RuntimeEventHeader, rawJson?: string) => boolean;
 /**
  * Optional pre-verification filter evaluated on raw, unverified incoming events
  * before event cloning, hash checks, or Schnorr signature verification.
@@ -76,6 +92,11 @@ export interface RuntimeSubscribeOptions {
    */
   settle?: { sources?: number; graceMs?: number; ids?: boolean };
   /**
+   * Per-subscription pre-parse filter evaluated on `{ id, pubkey, kind, created_at }`
+   * before `JSON.parse` on relay frames. Pass `null` to disable a runtime-level default.
+   */
+  beforeParse?: RuntimeBeforeParse | null;
+  /**
    * Per-subscription pre-verification filter evaluated on raw incoming events before
    * hash/signature verification. Pass `null` to disable a runtime-level `beforeVerify` default.
    */
@@ -84,6 +105,8 @@ export interface RuntimeSubscribeOptions {
 export interface RuntimeSubscription { close(): void; }
 export interface RuntimeQueryOptions extends QueryOptions, RuntimeSubscribeOptions {}
 export interface RuntimeTransientQueryOptions extends QueryOptions {
+  /** Per-query pre-parse filter; pass `null` to disable a runtime-level `beforeParse` default. */
+  beforeParse?: RuntimeBeforeParse | null;
   /** Per-query pre-verification filter; pass `null` to disable a runtime-level `beforeVerify` default. */
   beforeVerify?: RuntimeBeforeVerify | null;
 }
@@ -136,6 +159,8 @@ export interface NostrRuntimeOptions {
   sources?: readonly RuntimeSource[];
   websocketImplementation?: typeof WebSocket;
   reconciliation?: RuntimeReconciliationOptions;
+  /** Default pre-parse filter for incoming subscription/query events (runs before `JSON.parse` on relays). */
+  beforeParse?: RuntimeBeforeParse;
   /** Default pre-verification filter for incoming subscription/query events. */
   beforeVerify?: RuntimeBeforeVerify;
   verifyEvent?: NostrEventVerifier;

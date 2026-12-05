@@ -32,32 +32,75 @@ type Reply = 'OK' | 'CLOSED';
 type Observer = (error: RelayRateLimitError) => void;
 const replyKey = (url: string, type: Reply, id: string) => JSON.stringify([normalizeURL(url), type, id]);
 
+export interface RateLimitAwarePoolOptions extends Partial<AbstractPoolConstructorOptions> {
+  /** Optional raw-frame gate invoked on incoming string WebSocket messages before `JSON.parse`. */
+  shouldProcessMessage?: (data: string) => boolean;
+}
+
 /** A shared nostr-tools pool that retains optional wire parameters for in-flight replies. */
 export class RateLimitAwarePool extends AbstractSimplePool {
   private readonly observers: Map<string, Set<Observer>>;
 
-  constructor(options: Partial<AbstractPoolConstructorOptions> = {}) {
+  constructor(options: RateLimitAwarePoolOptions = {}) {
     const observers = new Map<string, Set<Observer>>();
-    const Socket = options.websocketImplementation ?? globalThis.WebSocket;
-    super({
-      maxWaitForConnection: 3000, verifyEvent, ...options,
-      websocketImplementation: Socket && class extends Socket {
-        constructor(url: string | URL, protocols?: string | string[]) {
-          super(url, protocols);
-          this.addEventListener?.('message', ({ data }) => {
-            if (!observers.size || typeof data !== 'string' || !/^\s*\[\s*"(OK|CLOSED)"/.test(data)) return;
-            let frame;
-            try { frame = JSON.parse(data); } catch { return; }
-            const [type, id] = frame;
-            if (typeof id !== 'string' || (type === 'OK' && frame[2] !== false)) return;
-            const waiting = observers.get(replyKey(String(url), type, id));
-            if (!waiting) return;
-            const error = type === 'CLOSED' ? parseRelayRateLimit(String(url), frame[2], frame[3])
-              : parseRelayRateLimit(String(url), frame[3], frame[4]);
-            if (error) for (const notify of waiting) notify(error);
-          });
+    const { shouldProcessMessage, ...poolOptions } = options;
+    const Socket = poolOptions.websocketImplementation ?? globalThis.WebSocket;
+    const protoDesc = Socket && shouldProcessMessage ? findPropertyDescriptor(Socket.prototype, 'onmessage') : undefined;
+    const attachRateLimit = (socket: WebSocket, url: string | URL) => {
+      socket.addEventListener?.('message', ({ data }) => {
+        if (!observers.size || typeof data !== 'string' || !/^\s*\[\s*"(OK|CLOSED)"/.test(data)) return;
+        let frame;
+        try { frame = JSON.parse(data); } catch { return; }
+        const [type, id] = frame;
+        if (typeof id !== 'string' || (type === 'OK' && frame[2] !== false)) return;
+        const waiting = observers.get(replyKey(String(url), type, id));
+        if (!waiting) return;
+        const error = type === 'CLOSED' ? parseRelayRateLimit(String(url), frame[2], frame[3])
+          : parseRelayRateLimit(String(url), frame[3], frame[4]);
+        if (error) for (const notify of waiting) notify(error);
+      });
+    };
+    const gate = shouldProcessMessage;
+    const WrappedSocket = !Socket ? undefined : !gate
+      ? class extends Socket {
+          constructor(url: string | URL, protocols?: string | string[]) {
+            super(url, protocols);
+            attachRateLimit(this, url);
+          }
         }
-      },
+      : protoDesc?.set
+        ? class extends Socket {
+            private _rawOnMessage: ((this: WebSocket, ev: MessageEvent) => unknown) | null = null;
+            constructor(url: string | URL, protocols?: string | string[]) {
+              super(url, protocols);
+              attachRateLimit(this, url);
+            }
+            override get onmessage(): ((this: WebSocket, ev: MessageEvent) => unknown) | null {
+              return this._rawOnMessage;
+            }
+            override set onmessage(handler: ((this: WebSocket, ev: MessageEvent) => unknown) | null) {
+              this._rawOnMessage = handler;
+              super.onmessage = handler ? wrapRawGate(handler, gate) : null;
+            }
+          }
+        : class extends Socket {
+            constructor(url: string | URL, protocols?: string | string[]) {
+              super(url, protocols);
+              let wrapped: ((this: WebSocket, ev: MessageEvent) => unknown) | null = null;
+              Object.defineProperty(this, 'onmessage', {
+                configurable: true,
+                enumerable: true,
+                get: () => wrapped,
+                set: (handler: ((this: WebSocket, ev: MessageEvent) => unknown) | null) => {
+                  wrapped = handler ? wrapRawGate(handler, gate!) : null;
+                },
+              });
+              attachRateLimit(this, url);
+            }
+          };
+    super({
+      maxWaitForConnection: 3000, verifyEvent, ...poolOptions,
+      websocketImplementation: WrappedSocket,
     });
     this.observers = observers;
   }
@@ -89,4 +132,24 @@ export async function withPublishRateLimit<T>(pool: object, url: string, id: str
   } catch (error) {
     throw finish(error) ?? error;
   }
+}
+
+function findPropertyDescriptor(obj: object | null, prop: string): PropertyDescriptor | undefined {
+  let current: object | null = obj;
+  while (current) {
+    const desc = Object.getOwnPropertyDescriptor(current, prop);
+    if (desc) return desc;
+    current = Object.getPrototypeOf(current) as object | null;
+  }
+  return undefined;
+}
+
+function wrapRawGate(
+  handler: (this: WebSocket, ev: MessageEvent) => unknown,
+  gate: (data: string) => boolean,
+): (this: WebSocket, ev: MessageEvent) => unknown {
+  return function (this: WebSocket, ev: MessageEvent) {
+    if (typeof ev.data === 'string' && !gate(ev.data)) return;
+    return handler.call(this, ev);
+  };
 }

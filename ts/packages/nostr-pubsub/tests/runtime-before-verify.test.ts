@@ -4,11 +4,15 @@ import { finalizeEvent, verifyEvent } from 'nostr-tools/pure';
 import {
   MemoryEventStore,
   NostrRuntime,
+  compileNostrFilter,
+  matchCompiledFilter,
+  matchCompiledFilterHeader,
   type NostrEvent,
   type NostrRuntimeOptions,
   type QueryEvent,
   type RuntimeSource,
 } from '../src/index.js';
+import { extractRawEventHeader } from '../src/raw-event-filter.js';
 import { RuntimeRelayFixture, until } from './runtime-relay-fixture.js';
 import { ReconciliationRelayFixture } from './runtime-reconciliation-fixture.js';
 
@@ -414,5 +418,128 @@ describe('NostrRuntime beforeVerify pre-verification filter', () => {
     expect(preFilterCalls).toBe(2); // exploding + healthy only
     expect(verifyCalls).toBe(1); // healthy only
     expect(errors.map((e) => e.message)).toEqual(['predicate exploded']);
+  });
+
+  it('skips JSON.parse on relays via beforeParse (with rawJson) and out-of-filter headers, and ignores embedded content keys', async () => {
+    const server = await makeRelay();
+    const trusted = makeEvent(inGraphSecret, JSON.stringify({ pubkey: makeEvent(strangerSecret, 'x').pubkey, kind: 999, id: '0'.repeat(64) }), 1, 800);
+    const stranger = makeEvent(strangerSecret, 'noise '.repeat(200), 1, 801);
+    const wrongKind = makeEvent(inGraphSecret, 'wrong kind', 7, 802);
+
+    // Soundness check: alphabetically-sorted JSON with embedded fake "pubkey" in content still reads the real top-level header.
+    const alphaJson = JSON.stringify([
+      'EVENT',
+      'pubsub-9',
+      {
+        content: trusted.content,
+        created_at: trusted.created_at,
+        id: trusted.id,
+        kind: trusted.kind,
+        pubkey: trusted.pubkey,
+        sig: trusted.sig,
+        tags: trusted.tags,
+      },
+    ]);
+    expect(extractRawEventHeader(alphaJson)).toEqual({
+      subId: 'pubsub-9',
+      id: trusted.id,
+      pubkey: trusted.pubkey,
+      kind: 1,
+      created_at: 800,
+    });
+    expect(extractRawEventHeader('["EOSE","pubsub-9"]')).toBeNull();
+
+    let beforeParseCalls = 0;
+    let sawRawJson = 0;
+    let verifyCalls = 0;
+    let parsedEventFrames = 0;
+    const origParse = JSON.parse;
+    JSON.parse = ((text: string, reviver?: Parameters<typeof JSON.parse>[1]) => {
+      if (typeof text === 'string' && text.startsWith('["EVENT"')) parsedEventFrames++;
+      return origParse(text, reviver);
+    }) as typeof JSON.parse;
+
+    try {
+      const client = makeRuntime({
+        relays: [await server.url()],
+        beforeParse: (header, rawJson) => {
+          beforeParseCalls++;
+          if (typeof rawJson === 'string') sawRawJson++;
+          return header.pubkey === IN_GRAPH_PUBKEY;
+        },
+        verifyEvent: (ev) => {
+          verifyCalls++;
+          return verifyEvent(ev);
+        },
+      });
+
+      const delivered: string[] = [];
+      let eosed = false;
+      client.subscribe(
+        [{ kinds: [1] }],
+        { onEvent: (e) => delivered.push(e.id), onEose: () => { eosed = true; } },
+        { cache: 'network-only' },
+      );
+      await until(() => eosed);
+
+      // Send 3 frames directly (alphabetical trusted, normal stranger, out-of-filter kind 7).
+      for (const [socket, subs] of server.clients) {
+        for (const id of subs.keys()) {
+          socket.send(JSON.stringify(['EVENT', id, {
+            content: trusted.content,
+            created_at: trusted.created_at,
+            id: trusted.id,
+            kind: trusted.kind,
+            pubkey: trusted.pubkey,
+            sig: trusted.sig,
+            tags: trusted.tags,
+          }]));
+          socket.send(JSON.stringify(['EVENT', id, stranger]));
+          socket.send(JSON.stringify(['EVENT', id, wrongKind]));
+        }
+      }
+
+      await until(() => delivered.length === 1 && client.metrics().filteredEvents === 1);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+
+      expect(delivered).toEqual([trusted.id]);
+      // Only the single accepted trusted event was JSON.parse'd; both stranger and wrongKind skipped JSON.parse.
+      expect(parsedEventFrames).toBe(1);
+      expect(beforeParseCalls).toBe(2); // trusted + stranger (wrongKind dropped by compiled header filter before beforeParse)
+      expect(sawRawJson).toBe(2);
+      expect(verifyCalls).toBe(1);
+    } finally {
+      JSON.parse = origParse;
+    }
+  });
+
+  it('supports beforeParse opt-out (null), custom rawJson tag check, and compiled filter edge cases', async () => {
+    const server = await makeRelay();
+    const mentioned = makeEvent(strangerSecret, 'hi star', 1, 900, [['p', IN_GRAPH_PUBKEY]]);
+    const unrelated = makeEvent(strangerSecret, 'unrelated', 1, 901, [['p', 'f'.repeat(64)]]);
+    server.events.push(mentioned, unrelated);
+
+    const client = makeRuntime({
+      relays: [await server.url()],
+      beforeParse: (header, rawJson) => {
+        if (header.pubkey === IN_GRAPH_PUBKEY) return true;
+        return typeof rawJson === 'string' ? rawJson.includes(IN_GRAPH_PUBKEY) : true;
+      },
+    });
+
+    const filtered = await client.query([{ kinds: [1] }], { cache: 'network-only' });
+    expect(filtered.events.map((e) => e.id)).toEqual([mentioned.id]);
+    expect(client.metrics().filteredEvents).toBe(1);
+
+    const optedOut = await client.query([{ kinds: [1] }], { cache: 'network-only', beforeParse: null });
+    expect(optedOut.events.map((e) => e.id).sort()).toEqual([mentioned.id, unrelated.id].sort());
+
+    // Compiled filter edge cases: until: 0, empty arrays, large tag list (>16), since > until.
+    const zeroTs = makeEvent(inGraphSecret, 'epoch', 1, 0, Array.from({ length: 24 }, (_, i) => ['p', i === 20 ? IN_GRAPH_PUBKEY : i.toString(16).padStart(64, '0')]));
+    expect(matchCompiledFilter(compileNostrFilter({ until: 0, '#p': [IN_GRAPH_PUBKEY] }), zeroTs)).toBe(true);
+    expect(matchCompiledFilter(compileNostrFilter({ until: 0 }), mentioned)).toBe(false);
+    expect(matchCompiledFilter(compileNostrFilter({ authors: [] }), zeroTs)).toBe(false);
+    expect(matchCompiledFilter(compileNostrFilter({ since: 10, until: 5 }), zeroTs)).toBe(false);
+    expect(matchCompiledFilterHeader(compileNostrFilter({ kinds: [1], authors: [IN_GRAPH_PUBKEY] }), zeroTs)).toBe(true);
   });
 });

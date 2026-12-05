@@ -1,5 +1,5 @@
 import { Reconciliation } from 'nostr-pubsub-reconcile';
-import { matchNostrFilter } from './filter.js';
+import { compileNostrFilter, matchCompiledFilter } from './filter.js';
 import { RelayReconciliationCapabilities } from './runtime-relay-capabilities.js';
 /** Uses the pool's public custom-message subscriptions; never owns a second socket. */
 export class RuntimeReconciliation {
@@ -82,7 +82,8 @@ export class RuntimeReconciliation {
                     close();
                     return;
                 }
-                const engine = new Reconciliation(records.filter(event => matchNostrFilter(filter, event)).map(event => ({
+                const compiled = compileNostrFilter(filter);
+                const engine = new Reconciliation(records.filter(event => matchCompiledFilter(compiled, event)).map(event => ({
                     timestamp: BigInt(event.created_at), id: fromHex(event.id, 32),
                 })), { since: BigInt(filter.since), until: BigInt(filter.until) }, this.limits);
                 const initial = await engine.initiate();
@@ -97,9 +98,9 @@ export class RuntimeReconciliation {
                         return;
                     }
                     const requested = { ...filter, ids: [...needed], limit: needed.size };
-                    download = relay.prepareSubscription([requested], {
+                    download = relay.prepareSubscription([{}], {
                         id: `pubsub-neg-fetch-${++this.serial}`,
-                        onevent: event => { if (current() && needed.has(event.id) && matchNostrFilter(filter, event))
+                        onevent: event => { if (current() && needed.has(event.id) && matchCompiledFilter(compiled, event))
                             deliver(event); },
                         oneose: close, onclose: close,
                     });

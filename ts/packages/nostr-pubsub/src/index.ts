@@ -55,11 +55,19 @@ export {
 
 export {
   cloneFilter,
+  compileNostrFilter,
   createEventRetentionPolicy,
   filterLimit,
   filtersMatch,
+  matchCompiledFilter,
+  matchCompiledFilterHeader,
+  matchCompiledFilters,
+  matchNostrFilter,
   retentionAcceptsEvent,
   subscriptionFiltersMatch,
+  type CompiledNostrFilter,
+  type CompiledTagFilter,
+  type EventHeaderFields,
   type EventRetentionPolicy,
 } from './filter.js';
 
@@ -258,7 +266,7 @@ export {
 } from './relay-lists.js';
 export { MemoryEventStore, selectStoredEvents, storeRuntimeEvent } from './runtime-store.js';
 export type {
-  NostrRuntimeOptions, RuntimeBeforeVerify, RuntimeCacheMode, RuntimeCompletion, RuntimeEventInfo, RuntimeEventStore,
+  NostrRuntimeOptions, RuntimeBeforeParse, RuntimeBeforeVerify, RuntimeCacheMode, RuntimeCompletion, RuntimeEventHeader, RuntimeEventInfo, RuntimeEventStore,
   RuntimeMetrics, RuntimeOutboxEntry, RuntimePendingScope, RuntimePublishOptions, RuntimePublishResult, RuntimeQueryOptions,
   RuntimeQueryResult, RuntimeRelayStats, RuntimeReconciliationOptions, RuntimeSource, RuntimeSubscribeOptions,
   RuntimeSubscription, RuntimeSubscriptionHandlers, RuntimeTransientQueryOptions,

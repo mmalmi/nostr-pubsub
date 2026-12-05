@@ -1,6 +1,6 @@
 import type { AbstractRelay, Subscription } from 'nostr-tools/abstract-relay';
 import { Reconciliation } from 'nostr-pubsub-reconcile';
-import { matchNostrFilter } from './filter.js';
+import { compileNostrFilter, matchCompiledFilter } from './filter.js';
 import type { NostrEvent, NostrFilter } from './types.js';
 import type { RuntimeEventStore, RuntimeReconciliationOptions } from './runtime-types.js';
 import { RelayReconciliationCapabilities } from './runtime-relay-capabilities.js';
@@ -64,7 +64,8 @@ export class RuntimeReconciliation {
         });
         if (!current()) return;
         if (records.length > this.limits.maxRecords) { close(); return; }
-        const engine = new Reconciliation(records.filter(event => matchNostrFilter(filter, event)).map(event => ({
+        const compiled = compileNostrFilter(filter);
+        const engine = new Reconciliation(records.filter(event => matchCompiledFilter(compiled, event)).map(event => ({
           timestamp: BigInt(event.created_at), id: fromHex(event.id, 32),
         })), { since: BigInt(filter.since!), until: BigInt(filter.until!) }, this.limits);
         const initial = await engine.initiate();
@@ -75,9 +76,9 @@ export class RuntimeReconciliation {
           closeControl();
           if (!needed.size) { close(); return; }
           const requested = { ...filter, ids: [...needed], limit: needed.size };
-          download = relay.prepareSubscription([requested], {
+          download = relay.prepareSubscription([{}], {
             id: `pubsub-neg-fetch-${++this.serial}`,
-            onevent: event => { if (current() && needed.has(event.id) && matchNostrFilter(filter, event)) deliver(event); },
+            onevent: event => { if (current() && needed.has(event.id) && matchCompiledFilter(compiled, event)) deliver(event); },
             oneose: close, onclose: close,
           });
           relay.ongoingOperations++; relay.idleSince = undefined;

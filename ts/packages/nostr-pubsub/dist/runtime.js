@@ -1,12 +1,13 @@
 import { pendingPublications, publicationLaneAllows, publicationOptions, updatePublicationScope } from './runtime-outbox.js';
 import { RelayRateLimitError } from './relay-rate-limit.js';
-import { subscriptionFiltersMatch } from './filter.js';
+import { compileNostrFilter, matchCompiledFilters } from './filter.js';
 import { verifyEvent } from './verify.js';
 import { verifyNostrEvent, validateQueryOptions } from './types.js';
 import { localIndexSource } from './source.js';
 import { MemoryEventStore, abortError, expired, selectStoredEvents, admitRuntimeEvent } from './runtime-store.js';
 import { RuntimeInterests } from './runtime-interests.js';
-import { RuntimeRelays, allowBeforeVerify, beforeVerifyChecker, boundedVerifier, resolveBeforeVerify } from './runtime-relays.js';
+import { RuntimeRelays, boundedVerifier } from './runtime-relays.js';
+import { predicateChecker, resolvePredicate, runPredicate } from './raw-event-filter.js';
 const MAX_TIMER_MS = 2_147_483_647;
 /** One signer-neutral owner of relay connections, live interests, local events and an outbox. */
 export class NostrRuntime {
@@ -26,7 +27,8 @@ export class NostrRuntime {
     counters = { receivedEvents: 0, deliveredEvents: 0, duplicateEvents: 0, filteredEvents: 0, verificationFailures: 0 };
     constructor(options = {}) {
         this.options = options;
-        resolveBeforeVerify(options.beforeVerify, undefined);
+        resolvePredicate(options.beforeParse, undefined, 'beforeParse');
+        resolvePredicate(options.beforeVerify, undefined, 'beforeVerify');
         this.verifier = boundedVerifier(options.verifyEvent ?? verifyEvent);
         this.store = options.store ?? new MemoryEventStore();
         this.relays = new RuntimeRelays({ ...options, store: this.store }, this.verifier, {
@@ -45,9 +47,11 @@ export class NostrRuntime {
             throw new Error('Historical replaceable versions require network-only queries');
         this.ensureSubscriptionCapacity();
         validateQueryOptions({ deadline: options.deadline });
-        const beforeVerify = resolveBeforeVerify(options.beforeVerify, this.options.beforeVerify);
+        const beforeParse = resolvePredicate(options.beforeParse, this.options.beforeParse, 'beforeParse');
+        const beforeVerify = resolvePredicate(options.beforeVerify, this.options.beforeVerify, 'beforeVerify');
+        const cloned = structuredClone(filters);
         const listener = {
-            filters: structuredClone(filters), handlers, options, beforeVerify, seen: new Set(), closers: new Map(),
+            filters: cloned, compiledFilters: cloned.map(compileNostrFilter), handlers, options, beforeParse, beforeVerify, seen: new Set(), closers: new Map(),
             statuses: new Map(), pending: new Set(), controller: new AbortController(), stopped: false, notified: false, replayed: false,
         };
         if (options.settle?.ids && filters.every(filter => filter.ids?.length)) {
@@ -116,7 +120,7 @@ export class NostrRuntime {
             const operation = this.writes.then(() => admitRuntimeEvent(this.store, event)).catch((error) => {
                 // Shared admission failure makes every matching history incomplete.
                 for (const listener of this.interests.candidates(event)) {
-                    if (!listener.stopped && subscriptionFiltersMatch(listener.filters, event) && this.acceptsListener(listener, event)) {
+                    if (!listener.stopped && matchCompiledFilters(listener.compiledFilters, event) && this.acceptsListener(listener, event)) {
                         listener.admissionError = asError(error).message;
                     }
                 }
@@ -131,14 +135,19 @@ export class NostrRuntime {
         try {
             const admission = await pending.operation;
             if (admission !== 'rejected' && !this.stopped) {
-                let check;
+                let parseCheck;
+                let verifyCheck;
                 for (const listener of this.interests.candidates(event)) {
                     if (listener.options.isolated ? listener !== target && source !== 'local-publish' : !newSource)
                         continue;
                     if (admission !== 'admitted' && !listener.options.includeSuperseded)
                         continue;
-                    if (listener !== target && listener.beforeVerify && !(check ??= beforeVerifyChecker(event, (error) => this.report(listener, error)))(listener.beforeVerify))
-                        continue;
+                    if (listener !== target) {
+                        if (listener.beforeParse && !(parseCheck ??= predicateChecker(event, (error) => this.report(listener, error)))(listener.beforeParse))
+                            continue;
+                        if (listener.beforeVerify && !(verifyCheck ??= predicateChecker(event, (error) => this.report(listener, error)))(listener.beforeVerify))
+                            continue;
+                    }
                     this.deliver(listener, event, { source, cached: false }, true);
                 }
             }
@@ -253,7 +262,7 @@ export class NostrRuntime {
             if (listener.options.relays?.length !== 0) {
                 for (const url of this.relayScope(listener))
                     listener.pending.add(url);
-                const subscription = this.relays.subscribe(listener.filters, (event, source) => this.receive(listener, event, source, false, true), (source, complete, error) => this.sourceState(listener, source, complete, error), { relays: listener.options.relays, isolated: listener.options.isolated, beforeVerify: listener.beforeVerify });
+                const subscription = this.relays.subscribe(listener.filters, (event, source) => this.receive(listener, event, source, false, true), (source, complete, error) => this.sourceState(listener, source, complete, error), { relays: listener.options.relays, isolated: listener.options.isolated, beforeParse: listener.beforeParse, beforeVerify: listener.beforeVerify });
                 listener.closers.set('relay-transport', () => subscription.close());
             }
             for (const source of this.sources.values())
@@ -280,7 +289,11 @@ export class NostrRuntime {
             this.complete(listener, 'cache');
     }
     acceptsListener(listener, event) {
-        return !listener.beforeVerify || allowBeforeVerify(listener.beforeVerify, event, (error) => this.report(listener, error));
+        if (listener.beforeParse && !runPredicate(listener.beforeParse, event, (error) => this.report(listener, error)))
+            return false;
+        if (listener.beforeVerify && !runPredicate(listener.beforeVerify, event, (error) => this.report(listener, error)))
+            return false;
+        return true;
     }
     verify(raw) {
         try {
@@ -385,7 +398,7 @@ export class NostrRuntime {
         }
     }
     deliver(listener, event, info, prechecked = false) {
-        if (listener.stopped || expired(event) || !subscriptionFiltersMatch(listener.filters, event) || !this.acceptsOrigin(listener, info))
+        if (listener.stopped || expired(event) || !matchCompiledFilters(listener.compiledFilters, event) || !this.acceptsOrigin(listener, info))
             return;
         if (!prechecked && !this.acceptsListener(listener, event))
             return;

@@ -1,4 +1,4 @@
-import { matchNostrFilter } from './filter.js';
+import { compileNostrFilter, matchCompiledFilter } from './filter.js';
 const BLOCK_TARGET = 256;
 const BLOCK_SPLIT = 512;
 export function selectStoredEvents(events, filters, options = {}) {
@@ -8,13 +8,16 @@ export function selectStoredEvents(events, filters, options = {}) {
     for (const filter of filters) {
         if (filter.limit !== undefined && (!Number.isSafeInteger(filter.limit) || filter.limit <= 0))
             continue;
+        const compiled = compileNostrFilter(filter);
+        if (compiled.empty)
+            continue;
         let count = 0;
         for (const event of ordered) {
             if (options.signal?.aborted)
                 throw abortError(options.signal.reason);
             if (filter.limit !== undefined && count >= filter.limit)
                 break;
-            if (matchNostrFilter(filter, event)) {
+            if (matchCompiledFilter(compiled, event)) {
                 result.set(event.id, event);
                 count++;
             }
@@ -212,6 +215,9 @@ export class MemoryEventStore {
         const limit = filter.limit;
         if ((limit !== undefined && (!Number.isSafeInteger(limit) || limit <= 0)) || filter.ids?.length === 0 || filter.kinds?.length === 0 || filter.authors?.length === 0)
             return;
+        const compiled = compileNostrFilter(filter);
+        if (compiled.empty)
+            return;
         const indexed = this.selectCandidates(filter);
         if (indexed !== undefined) {
             if (indexed.count === 0)
@@ -222,7 +228,7 @@ export class MemoryEventStore {
                     for (const entry of bucket) {
                         if (options.signal?.aborted)
                             throw abortError(options.signal.reason);
-                        if ((entry.expiresAt === undefined || entry.expiresAt > nowSeconds) && matchNostrFilter(filter, entry.event))
+                        if ((entry.expiresAt === undefined || entry.expiresAt > nowSeconds) && matchCompiledFilter(compiled, entry.event))
                             matched.push(entry.event);
                     }
                 if (matched.length > 1)
@@ -244,7 +250,7 @@ export class MemoryEventStore {
                 const entry = block[index];
                 if (hasSince && entry.event.created_at < filter.since)
                     return;
-                if ((entry.expiresAt === undefined || entry.expiresAt > nowSeconds) && matchNostrFilter(filter, entry.event)) {
+                if ((entry.expiresAt === undefined || entry.expiresAt > nowSeconds) && matchCompiledFilter(compiled, entry.event)) {
                     result.set(entry.event.id, entry.event);
                     if (limit !== undefined && ++count >= limit)
                         return;
