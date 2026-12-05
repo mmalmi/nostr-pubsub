@@ -6,7 +6,7 @@ import { verifyNostrEvent, validateQueryOptions } from './types.js';
 import { localIndexSource } from './source.js';
 import { MemoryEventStore, abortError, expired, selectStoredEvents, admitRuntimeEvent } from './runtime-store.js';
 import { RuntimeInterests } from './runtime-interests.js';
-import { RuntimeRelays, boundedVerifier } from './runtime-relays.js';
+import { RuntimeRelays, allowBeforeVerify, beforeVerifyChecker, boundedVerifier, resolveBeforeVerify } from './runtime-relays.js';
 const MAX_TIMER_MS = 2_147_483_647;
 /** One signer-neutral owner of relay connections, live interests, local events and an outbox. */
 export class NostrRuntime {
@@ -23,12 +23,16 @@ export class NostrRuntime {
     stopped = false;
     retryTimer;
     retrying = false;
-    counters = { receivedEvents: 0, deliveredEvents: 0, duplicateEvents: 0, verificationFailures: 0 };
+    counters = { receivedEvents: 0, deliveredEvents: 0, duplicateEvents: 0, filteredEvents: 0, verificationFailures: 0 };
     constructor(options = {}) {
         this.options = options;
+        resolveBeforeVerify(options.beforeVerify, undefined);
         this.verifier = boundedVerifier(options.verifyEvent ?? verifyEvent);
         this.store = options.store ?? new MemoryEventStore();
-        this.relays = new RuntimeRelays({ ...options, store: this.store }, this.verifier);
+        this.relays = new RuntimeRelays({ ...options, store: this.store }, this.verifier, {
+            onFiltered: () => { this.counters.filteredEvents++; },
+            onVerificationFailure: () => { this.counters.verificationFailures++; },
+        });
         for (const source of options.sources ?? [])
             this.sources.set(source.id, source);
         this.scheduleRetry();
@@ -41,8 +45,9 @@ export class NostrRuntime {
             throw new Error('Historical replaceable versions require network-only queries');
         this.ensureSubscriptionCapacity();
         validateQueryOptions({ deadline: options.deadline });
+        const beforeVerify = resolveBeforeVerify(options.beforeVerify, this.options.beforeVerify);
         const listener = {
-            filters: structuredClone(filters), handlers, options, seen: new Set(), closers: new Map(),
+            filters: structuredClone(filters), handlers, options, beforeVerify, seen: new Set(), closers: new Map(),
             statuses: new Map(), pending: new Set(), controller: new AbortController(), stopped: false, notified: false, replayed: false,
         };
         if (options.settle?.ids && filters.every(filter => filter.ids?.length)) {
@@ -111,8 +116,9 @@ export class NostrRuntime {
             const operation = this.writes.then(() => admitRuntimeEvent(this.store, event)).catch((error) => {
                 // Shared admission failure makes every matching history incomplete.
                 for (const listener of this.interests.candidates(event)) {
-                    if (!listener.stopped && subscriptionFiltersMatch(listener.filters, event))
+                    if (!listener.stopped && subscriptionFiltersMatch(listener.filters, event) && this.acceptsListener(listener, event)) {
                         listener.admissionError = asError(error).message;
+                    }
                 }
                 throw error;
             });
@@ -124,13 +130,18 @@ export class NostrRuntime {
         pending.sources.add(source);
         try {
             const admission = await pending.operation;
-            if (admission !== 'rejected' && !this.stopped)
+            if (admission !== 'rejected' && !this.stopped) {
+                let check;
                 for (const listener of this.interests.candidates(event)) {
                     if (listener.options.isolated ? listener !== target && source !== 'local-publish' : !newSource)
                         continue;
-                    if (admission === 'admitted' || listener.options.includeSuperseded)
-                        this.deliver(listener, event, { source, cached: false });
+                    if (admission !== 'admitted' && !listener.options.includeSuperseded)
+                        continue;
+                    if (listener !== target && listener.beforeVerify && !(check ??= beforeVerifyChecker(event, (error) => this.report(listener, error)))(listener.beforeVerify))
+                        continue;
+                    this.deliver(listener, event, { source, cached: false }, true);
                 }
+            }
             return admission === 'admitted';
         }
         finally {
@@ -242,7 +253,7 @@ export class NostrRuntime {
             if (listener.options.relays?.length !== 0) {
                 for (const url of this.relayScope(listener))
                     listener.pending.add(url);
-                const subscription = this.relays.subscribe(listener.filters, (event, source) => this.receive(listener, event, source), (source, complete, error) => this.sourceState(listener, source, complete, error), { relays: listener.options.relays, isolated: listener.options.isolated });
+                const subscription = this.relays.subscribe(listener.filters, (event, source) => this.receive(listener, event, source, false, true), (source, complete, error) => this.sourceState(listener, source, complete, error), { relays: listener.options.relays, isolated: listener.options.isolated, beforeVerify: listener.beforeVerify });
                 listener.closers.set('relay-transport', () => subscription.close());
             }
             for (const source of this.sources.values())
@@ -253,8 +264,12 @@ export class NostrRuntime {
             for (const raw of events) {
                 if (listener.stopped)
                     return;
+                if (!this.acceptsListener(listener, raw)) {
+                    this.counters.filteredEvents++;
+                    continue;
+                }
                 try {
-                    this.deliver(listener, verifyNostrEvent(raw, this.verifier), { source: 'local-cache', cached: true });
+                    this.deliver(listener, verifyNostrEvent(raw, this.verifier), { source: 'local-cache', cached: true }, true);
                 }
                 catch (error) {
                     this.report(listener, error);
@@ -263,6 +278,9 @@ export class NostrRuntime {
         }
         if (listener.options.cache === 'cache-only')
             this.complete(listener, 'cache');
+    }
+    acceptsListener(listener, event) {
+        return !listener.beforeVerify || allowBeforeVerify(listener.beforeVerify, event, (error) => this.report(listener, error));
     }
     verify(raw) {
         try {
@@ -274,11 +292,15 @@ export class NostrRuntime {
         }
     }
     /** Return a write only when history must wait for admission. */
-    readEvent(listener, raw, source, durable = false) {
+    readEvent(listener, raw, source, durable = false, prechecked = false) {
+        if (!prechecked && !this.acceptsListener(listener, raw)) {
+            this.counters.filteredEvents++;
+            return;
+        }
         const event = this.verify(raw);
         if (!durable && listener.options.persist !== 'background')
             return this.admit(event, source, listener);
-        this.deliver(listener, event, { source, cached: false });
+        this.deliver(listener, event, { source, cached: false }, true);
         if (!durable && !this.incoming.get(event.id)?.sources.has(source)) {
             void this.admit(event, source).catch(error => this.report(listener, error));
         }
@@ -341,9 +363,13 @@ export class NostrRuntime {
             }
         }
     }
-    receive(listener, event, source, durable = false) {
+    receive(listener, event, source, durable = false, prechecked = false) {
         if (listener.stopped)
             return;
+        if (!prechecked && !this.acceptsListener(listener, event)) {
+            this.counters.filteredEvents++;
+            return;
+        }
         this.counters.receivedEvents++;
         const key = listener.options.isolated ? `${source}:${event.id}` : event.id;
         const sharesWrite = !durable && !listener.options.isolated && listener.options.persist !== 'background';
@@ -352,14 +378,16 @@ export class NostrRuntime {
             return;
         }
         try {
-            this.readEvent(listener, event, source, durable)?.catch(error => this.report(listener, error));
+            this.readEvent(listener, event, source, durable, true)?.catch(error => this.report(listener, error));
         }
         catch (error) {
             this.report(listener, error);
         }
     }
-    deliver(listener, event, info) {
+    deliver(listener, event, info, prechecked = false) {
         if (listener.stopped || expired(event) || !subscriptionFiltersMatch(listener.filters, event) || !this.acceptsOrigin(listener, info))
+            return;
+        if (!prechecked && !this.acceptsListener(listener, event))
             return;
         const key = listener.options.isolated ? `${info.source}:${event.id}` : event.id;
         if (listener.seen.has(key)) {

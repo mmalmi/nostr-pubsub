@@ -1,7 +1,6 @@
 import { RateLimitAwarePool, withPublishRateLimit } from './relay-rate-limit.js';
 import { verifyEvent } from './verify.js';
 import { matchNostrFilter, subscriptionFiltersMatch } from './filter.js';
-import { createSimplePoolNostrRelayVerificationBoundary } from './relay-verification-boundary.js';
 import { verifyNostrEvent, validateQueryOptions } from './types.js';
 import { RuntimeReconciliation } from './runtime-reconciliation.js';
 import { abortError, expired, selectStoredEvents } from './runtime-store.js';
@@ -11,8 +10,9 @@ const utf8Encoder = new TextEncoder();
 /** Batches OR filters without merging their fields, preserving recipient/author intersections. */
 export class RuntimeRelays {
     options;
+    hooks;
     pool;
-    boundary;
+    verifier;
     reconciliation;
     relays;
     batches = new Set();
@@ -23,18 +23,20 @@ export class RuntimeRelays {
     serial = 0;
     maxFilters;
     maxBytes;
-    constructor(options, verifier) {
+    constructor(options, verifier, hooks = {}) {
         this.options = options;
+        this.hooks = hooks;
         if (options.reconciliation && options.store)
             this.reconciliation = new RuntimeReconciliation(options.reconciliation, options.store);
-        this.boundary = createSimplePoolNostrRelayVerificationBoundary(verifier ?? boundedVerifier(options.verifyEvent ?? verifyEvent));
+        this.verifier = verifier ?? boundedVerifier(options.verifyEvent ?? verifyEvent);
         this.relays = normalizeRelays(options.relays ?? []);
         this.maxFilters = positive(options.maxFiltersPerBatch, 20);
         this.maxBytes = positive(options.maxFilterBytesPerBatch, 32768);
         this.pool = new RateLimitAwarePool({
             maxWaitForConnection: options.historyTimeoutMs ?? 3000,
             websocketImplementation: options.websocketImplementation,
-            verifyEvent: (event) => this.boundary.verifyEvent(event),
+            // Defer cryptographic verification until after per-subscription filter & beforeVerify checks.
+            verifyEvent: isRawEventShape,
             // Own reconnect so replay overlaps the last timestamp instead of skipping its second.
             enableReconnect: false,
             // Authenticate explicitly below. nostr-tools' fire-and-forget automatic
@@ -50,6 +52,7 @@ export class RuntimeRelays {
     transientCount() { return this.transientQueries.size; }
     async queryTransient(relay, filters, options) {
         validateQueryOptions(options);
+        const beforeVerify = resolveBeforeVerify(options.beforeVerify, this.options.beforeVerify);
         if (options.signal?.aborted)
             throw abortError(options.signal.reason);
         if (filters.length === 0)
@@ -91,18 +94,18 @@ export class RuntimeRelays {
                     events.set(event.id, event);
             }, (_source, complete, error) => {
                 finish(complete ? 'eose' : events.size ? 'closed' : 'unavailable', error);
-            }, { relays: [url], isolated: true, transient: true });
+            }, { relays: [url], isolated: true, transient: true, beforeVerify });
             const timer = setTimeout(() => finish('timeout'), Math.min(MAX_TIMER_MS, Math.max(0, deadline - Date.now())));
             this.transientQueries.add(onClose);
             options.signal?.addEventListener('abort', onAbort, { once: true });
         });
     }
-    subscribe(filters, event, state, { relays, isolated = false, transient = false } = {}) {
+    subscribe(filters, event, state, { relays, isolated = false, transient = false, beforeVerify } = {}) {
         if (this.stopped)
             throw new Error('Nostr runtime is closed');
         if (filters.length > this.maxFilters || jsonBytes(filters) > this.maxBytes)
             throw new RangeError('Nostr subscription exceeds filter batch bounds');
-        const entry = { isolated, transient, relays: relays === undefined ? undefined : normalizeRelays(relays), filters: structuredClone(filters), event, state, closed: false };
+        const entry = { isolated, transient, relays: relays === undefined ? undefined : normalizeRelays(relays), filters: structuredClone(filters), beforeVerify, event, state, closed: false };
         this.pending.push(entry);
         if (!this.timer)
             this.timer = setTimeout(() => this.flush(), this.options.batchWindowMs ?? 10);
@@ -251,15 +254,38 @@ export class RuntimeRelays {
             const deliver = (raw) => {
                 if (!current())
                     return;
-                const event = this.boundary.admitEvent(raw);
+                const targets = [];
+                let matchedAnyFilter = false;
+                let check;
+                for (const entry of batch.entries) {
+                    if (entry.closed || !subscriptionFiltersMatch(entry.filters, raw))
+                        continue;
+                    matchedAnyFilter = true;
+                    if (entry.beforeVerify && !(check ??= beforeVerifyChecker(raw, this.options.onError))(entry.beforeVerify))
+                        continue;
+                    targets.push(entry);
+                }
+                if (!targets.length) {
+                    if (matchedAnyFilter)
+                        this.hooks.onFiltered?.();
+                    return;
+                }
+                let event;
+                try {
+                    event = verifyNostrEvent(raw, this.verifier);
+                }
+                catch {
+                    this.hooks.onVerificationFailure?.();
+                    return;
+                }
                 const nowSeconds = Math.floor(Date.now() / 1000);
                 for (const [index, filter] of original.entries())
                     if (matchNostrFilter(filter, event)) {
                         const key = keys[index];
                         link.latest.set(key, Math.max(link.latest.get(key) ?? 0, Math.min(event.created_at, nowSeconds)));
                     }
-                for (const entry of batch.entries)
-                    if (!entry.closed && subscriptionFiltersMatch(entry.filters, event))
+                for (const entry of targets)
+                    if (!entry.closed)
                         entry.event(event, url);
             };
             const subscription = relay.prepareSubscription(filters, {
@@ -298,9 +324,12 @@ export class RuntimeRelays {
                 subscription.close('Nostr runtime subscription closed'); };
             await relay.send(JSON.stringify(['REQ', subscription.id, ...filters]));
             if (current() && !transient && this.reconciliation) {
-                const stop = this.reconciliation.start(relay, original, deliver);
-                const close = link.close;
-                link.close = () => { stop(); close?.(); };
+                const reconcilable = uniqueFilters(batch.entries.filter((entry) => !entry.closed && !entry.beforeVerify));
+                if (reconcilable.length) {
+                    const stop = this.reconciliation.start(relay, reconcilable, deliver);
+                    const close = link.close;
+                    link.close = () => { stop(); close?.(); };
+                }
             }
         }
         catch (error) {
@@ -423,4 +452,62 @@ export function boundedVerifier(verify) {
         }
         return true;
     };
+}
+export function resolveBeforeVerify(override, fallback) {
+    if (override === null)
+        return undefined;
+    const candidate = override ?? fallback;
+    if (candidate !== undefined && typeof candidate !== 'function') {
+        throw new TypeError('beforeVerify must be a function, null, or undefined');
+    }
+    return candidate;
+}
+export function allowBeforeVerify(predicate, event, onError) {
+    try {
+        return Boolean(predicate(event));
+    }
+    catch (error) {
+        try {
+            onError?.(error instanceof Error ? error : new Error(String(error)));
+        }
+        catch { /* consumer errors do not stop network processing */ }
+        return false;
+    }
+}
+export function beforeVerifyChecker(event, onError) {
+    let firstFn;
+    let firstOk = false;
+    let extra;
+    return (predicate) => {
+        if (predicate === firstFn)
+            return firstOk;
+        if (extra?.has(predicate))
+            return extra.get(predicate);
+        const ok = allowBeforeVerify(predicate, event, onError);
+        if (firstFn === undefined) {
+            firstFn = predicate;
+            firstOk = ok;
+        }
+        else
+            (extra ??= new Map([[firstFn, firstOk]])).set(predicate, ok);
+        return ok;
+    };
+}
+function isRawEventShape(event) {
+    if (event === null || typeof event !== 'object')
+        return false;
+    const candidate = event;
+    if (typeof candidate.id !== 'string' || candidate.id.length !== 64
+        || typeof candidate.pubkey !== 'string' || candidate.pubkey.length !== 64
+        || typeof candidate.sig !== 'string' || candidate.sig.length !== 128
+        || typeof candidate.content !== 'string'
+        || !Number.isSafeInteger(candidate.created_at) || candidate.created_at < 0
+        || !Number.isSafeInteger(candidate.kind) || candidate.kind < 0 || candidate.kind > 65_535
+        || !Array.isArray(candidate.tags))
+        return false;
+    const tags = candidate.tags;
+    for (let i = 0; i < tags.length; i++)
+        if (!Array.isArray(tags[i]))
+            return false;
+    return true;
 }

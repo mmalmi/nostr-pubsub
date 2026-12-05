@@ -2,14 +2,14 @@ import { RateLimitAwarePool, withPublishRateLimit } from './relay-rate-limit.js'
 import type { SubCloser } from 'nostr-tools/abstract-pool';
 import { verifyEvent } from './verify.js';
 import { matchNostrFilter, subscriptionFiltersMatch } from './filter.js';
-import { createSimplePoolNostrRelayVerificationBoundary } from './relay-verification-boundary.js';
-import { verifyNostrEvent, validateQueryOptions, type NostrEvent, type NostrEventVerifier, type NostrFilter, type NostrVerifiedEvent, type QueryOptions } from './types.js';
-import type { NostrRuntimeOptions, RuntimeQueryResult, RuntimeRelayStats } from './runtime-types.js';
+import { verifyNostrEvent, validateQueryOptions, type NostrEvent, type NostrEventVerifier, type NostrFilter, type NostrVerifiedEvent } from './types.js';
+import type { NostrRuntimeOptions, RuntimeBeforeVerify, RuntimeQueryResult, RuntimeRelayStats, RuntimeTransientQueryOptions } from './runtime-types.js';
 import { RuntimeReconciliation } from './runtime-reconciliation.js';
 import { abortError, expired, selectStoredEvents } from './runtime-store.js';
 
-type Scope = { relays?: readonly string[]; isolated?: boolean; transient?: boolean };
-type Entry = { isolated: boolean; transient: boolean; relays?: readonly string[]; filters: NostrFilter[]; event: (event: NostrEvent, relay: string) => void; state: (relay: string, complete: boolean, error?: string) => void; closed: boolean; batch?: Batch };
+type Scope = { relays?: readonly string[]; isolated?: boolean; transient?: boolean; beforeVerify?: RuntimeBeforeVerify };
+type Entry = { isolated: boolean; transient: boolean; relays?: readonly string[]; filters: NostrFilter[]; beforeVerify?: RuntimeBeforeVerify; event: (event: NostrVerifiedEvent, relay: string) => void; state: (relay: string, complete: boolean, error?: string) => void; closed: boolean; batch?: Batch };
+type Hooks = { onFiltered?: () => void; onVerificationFailure?: () => void };
 type Link = { generation: number; close?: () => void; timer?: ReturnType<typeof setTimeout>; attempts: number; eosed: boolean; authenticating?: boolean; latest: Map<string, number> };
 type Batch = { entries: Entry[]; links: Map<string, Link>; closed: boolean; reopenTimer?: ReturnType<typeof setTimeout> };
 const MAX_TRANSIENT_RESULTS = 256;
@@ -19,7 +19,7 @@ const utf8Encoder = new TextEncoder();
 /** Batches OR filters without merging their fields, preserving recipient/author intersections. */
 export class RuntimeRelays {
   private readonly pool: RateLimitAwarePool;
-  private readonly boundary: ReturnType<typeof createSimplePoolNostrRelayVerificationBoundary>;
+  private readonly verifier: NostrEventVerifier;
   private readonly reconciliation?: RuntimeReconciliation;
   private relays: string[];
   private readonly batches = new Set<Batch>();
@@ -30,16 +30,17 @@ export class RuntimeRelays {
   private serial = 0;
   private readonly maxFilters: number;
   private readonly maxBytes: number;
-  constructor(private readonly options: NostrRuntimeOptions, verifier?: NostrEventVerifier) {
+  constructor(private readonly options: NostrRuntimeOptions, verifier?: NostrEventVerifier, private readonly hooks: Hooks = {}) {
     if (options.reconciliation && options.store) this.reconciliation = new RuntimeReconciliation(options.reconciliation, options.store);
-    this.boundary = createSimplePoolNostrRelayVerificationBoundary(verifier ?? boundedVerifier(options.verifyEvent ?? verifyEvent));
+    this.verifier = verifier ?? boundedVerifier(options.verifyEvent ?? verifyEvent);
     this.relays = normalizeRelays(options.relays ?? []);
     this.maxFilters = positive(options.maxFiltersPerBatch, 20);
     this.maxBytes = positive(options.maxFilterBytesPerBatch, 32768);
     this.pool = new RateLimitAwarePool({
       maxWaitForConnection: options.historyTimeoutMs ?? 3000,
       websocketImplementation: options.websocketImplementation,
-      verifyEvent: (event): event is NostrVerifiedEvent => this.boundary.verifyEvent(event),
+      // Defer cryptographic verification until after per-subscription filter & beforeVerify checks.
+      verifyEvent: isRawEventShape,
       // Own reconnect so replay overlaps the last timestamp instead of skipping its second.
       enableReconnect: false,
       // Authenticate explicitly below. nostr-tools' fire-and-forget automatic
@@ -53,8 +54,9 @@ export class RuntimeRelays {
   }
   count(): number { return [...this.batches].reduce((total, batch) => total + batch.links.size, 0); }
   transientCount(): number { return this.transientQueries.size; }
-  async queryTransient(relay: string, filters: NostrFilter[], options: QueryOptions): Promise<RuntimeQueryResult> {
+  async queryTransient(relay: string, filters: NostrFilter[], options: RuntimeTransientQueryOptions): Promise<RuntimeQueryResult> {
     validateQueryOptions(options);
+    const beforeVerify = resolveBeforeVerify(options.beforeVerify, this.options.beforeVerify);
     if (options.signal?.aborted) throw abortError(options.signal.reason);
     if (filters.length === 0) throw new RangeError('Nostr queries require at least one filter');
     const limit = options.limit ?? MAX_TRANSIENT_RESULTS;
@@ -91,16 +93,16 @@ export class RuntimeRelays {
         if (events.size < limit && !events.has(event.id) && !expired(event)) events.set(event.id, event);
       }, (_source, complete, error) => {
         finish(complete ? 'eose' : events.size ? 'closed' : 'unavailable', error);
-      }, { relays: [url], isolated: true, transient: true });
+      }, { relays: [url], isolated: true, transient: true, beforeVerify });
       const timer = setTimeout(() => finish('timeout'), Math.min(MAX_TIMER_MS, Math.max(0, deadline - Date.now())));
       this.transientQueries.add(onClose);
       options.signal?.addEventListener('abort', onAbort, { once: true });
     });
   }
-  subscribe(filters: NostrFilter[], event: Entry['event'], state: Entry['state'], { relays, isolated = false, transient = false }: Scope = {}): SubCloser {
+  subscribe(filters: NostrFilter[], event: Entry['event'], state: Entry['state'], { relays, isolated = false, transient = false, beforeVerify }: Scope = {}): SubCloser {
     if (this.stopped) throw new Error('Nostr runtime is closed');
     if (filters.length > this.maxFilters || jsonBytes(filters) > this.maxBytes) throw new RangeError('Nostr subscription exceeds filter batch bounds');
-    const entry: Entry = { isolated, transient, relays: relays === undefined ? undefined : normalizeRelays(relays), filters: structuredClone(filters), event, state, closed: false };
+    const entry: Entry = { isolated, transient, relays: relays === undefined ? undefined : normalizeRelays(relays), filters: structuredClone(filters), beforeVerify, event, state, closed: false };
     this.pending.push(entry);
     if (!this.timer) this.timer = setTimeout(() => this.flush(), this.options.batchWindowMs ?? 10);
     return { close: () => {
@@ -216,13 +218,28 @@ export class RuntimeRelays {
       // which labels a timeout as EOSE; only a relay's actual EOSE is complete here.
       const deliver = (raw: NostrEvent): void => {
         if (!current()) return;
-        const event = this.boundary.admitEvent(raw);
+        const targets: Entry[] = [];
+        let matchedAnyFilter = false;
+        let check: ((fn: RuntimeBeforeVerify) => boolean) | undefined;
+        for (const entry of batch.entries) {
+          if (entry.closed || !subscriptionFiltersMatch(entry.filters, raw)) continue;
+          matchedAnyFilter = true;
+          if (entry.beforeVerify && !(check ??= beforeVerifyChecker(raw, this.options.onError))(entry.beforeVerify)) continue;
+          targets.push(entry);
+        }
+        if (!targets.length) {
+          if (matchedAnyFilter) this.hooks.onFiltered?.();
+          return;
+        }
+        let event: NostrVerifiedEvent;
+        try { event = verifyNostrEvent(raw, this.verifier); }
+        catch { this.hooks.onVerificationFailure?.(); return; }
         const nowSeconds = Math.floor(Date.now() / 1000);
         for (const [index, filter] of original.entries()) if (matchNostrFilter(filter, event)) {
           const key = keys[index]!;
           link.latest.set(key, Math.max(link.latest.get(key) ?? 0, Math.min(event.created_at, nowSeconds)));
         }
-        for (const entry of batch.entries) if (!entry.closed && subscriptionFiltersMatch(entry.filters, event)) entry.event(event, url);
+        for (const entry of targets) if (!entry.closed) entry.event(event, url);
       };
       const subscription = relay.prepareSubscription(filters, {
         id: `pubsub-${++this.serial}`,
@@ -249,9 +266,12 @@ export class RuntimeRelays {
       link.close = () => { if (relay.openSubs.has(subscription.id)) subscription.close('Nostr runtime subscription closed'); };
       await relay.send(JSON.stringify(['REQ', subscription.id, ...filters]));
       if (current() && !transient && this.reconciliation) {
-        const stop = this.reconciliation.start(relay, original, deliver);
-        const close = link.close;
-        link.close = () => { stop(); close?.(); };
+        const reconcilable = uniqueFilters(batch.entries.filter((entry) => !entry.closed && !entry.beforeVerify));
+        if (reconcilable.length) {
+          const stop = this.reconciliation.start(relay, reconcilable, deliver);
+          const close = link.close;
+          link.close = () => { stop(); close?.(); };
+        }
       }
     } catch (error) { if (current()) this.retry(batch, url, link, errorText(error)); }
   }
@@ -347,4 +367,63 @@ export function boundedVerifier(verify: (event: NostrEvent) => boolean): (event:
     }
     return true;
   };
+}
+
+export function resolveBeforeVerify(
+  override: RuntimeBeforeVerify | null | undefined,
+  fallback: RuntimeBeforeVerify | undefined,
+): RuntimeBeforeVerify | undefined {
+  if (override === null) return undefined;
+  const candidate = override ?? fallback;
+  if (candidate !== undefined && typeof candidate !== 'function') {
+    throw new TypeError('beforeVerify must be a function, null, or undefined');
+  }
+  return candidate;
+}
+
+export function allowBeforeVerify(
+  predicate: RuntimeBeforeVerify,
+  event: NostrEvent,
+  onError?: (error: Error) => void,
+): boolean {
+  try { return Boolean(predicate(event)); }
+  catch (error) {
+    try { onError?.(error instanceof Error ? error : new Error(String(error))); }
+    catch { /* consumer errors do not stop network processing */ }
+    return false;
+  }
+}
+
+export function beforeVerifyChecker(
+  event: NostrEvent,
+  onError?: (error: Error) => void,
+): (predicate: RuntimeBeforeVerify) => boolean {
+  let firstFn: RuntimeBeforeVerify | undefined;
+  let firstOk = false;
+  let extra: Map<RuntimeBeforeVerify, boolean> | undefined;
+  return (predicate) => {
+    if (predicate === firstFn) return firstOk;
+    if (extra?.has(predicate)) return extra.get(predicate)!;
+    const ok = allowBeforeVerify(predicate, event, onError);
+    if (firstFn === undefined) { firstFn = predicate; firstOk = ok; }
+    else (extra ??= new Map([[firstFn, firstOk]])).set(predicate, ok);
+    return ok;
+  };
+}
+
+function isRawEventShape(event: unknown): event is NostrVerifiedEvent {
+  if (event === null || typeof event !== 'object') return false;
+  const candidate = event as Record<string, unknown>;
+  if (
+    typeof candidate.id !== 'string' || candidate.id.length !== 64
+    || typeof candidate.pubkey !== 'string' || candidate.pubkey.length !== 64
+    || typeof candidate.sig !== 'string' || candidate.sig.length !== 128
+    || typeof candidate.content !== 'string'
+    || !Number.isSafeInteger(candidate.created_at) || (candidate.created_at as number) < 0
+    || !Number.isSafeInteger(candidate.kind) || (candidate.kind as number) < 0 || (candidate.kind as number) > 65_535
+    || !Array.isArray(candidate.tags)
+  ) return false;
+  const tags = candidate.tags as unknown[];
+  for (let i = 0; i < tags.length; i++) if (!Array.isArray(tags[i])) return false;
+  return true;
 }

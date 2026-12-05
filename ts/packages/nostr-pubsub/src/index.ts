@@ -258,10 +258,10 @@ export {
 } from './relay-lists.js';
 export { MemoryEventStore, selectStoredEvents, storeRuntimeEvent } from './runtime-store.js';
 export type {
-  NostrRuntimeOptions, RuntimeCacheMode, RuntimeCompletion, RuntimeEventInfo, RuntimeEventStore,
+  NostrRuntimeOptions, RuntimeBeforeVerify, RuntimeCacheMode, RuntimeCompletion, RuntimeEventInfo, RuntimeEventStore,
   RuntimeMetrics, RuntimeOutboxEntry, RuntimePendingScope, RuntimePublishOptions, RuntimePublishResult, RuntimeQueryOptions,
   RuntimeQueryResult, RuntimeRelayStats, RuntimeReconciliationOptions, RuntimeSource, RuntimeSubscribeOptions,
-  RuntimeSubscription, RuntimeSubscriptionHandlers,
+  RuntimeSubscription, RuntimeSubscriptionHandlers, RuntimeTransientQueryOptions,
 } from './runtime-types.js';
 
 export { createAnonymousFipsPublisher, createAnonymousFipsDiscovery, type AnonymousFipsEndpoint, type AnonymousFipsOptions } from './anonymous-fips.js';

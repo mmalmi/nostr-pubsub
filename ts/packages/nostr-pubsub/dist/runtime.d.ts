@@ -1,5 +1,5 @@
-import { type NostrEvent, type NostrFilter, type QueryOptions } from './types.js';
-import type { NostrRuntimeOptions, RuntimeEventStore, RuntimeMetrics, RuntimePublishOptions, RuntimePublishResult, RuntimeQueryOptions, RuntimeQueryResult, RuntimeSource, RuntimeSubscribeOptions, RuntimeSubscription, RuntimeSubscriptionHandlers } from './runtime-types.js';
+import { type NostrEvent, type NostrFilter } from './types.js';
+import type { NostrRuntimeOptions, RuntimeEventStore, RuntimeMetrics, RuntimePublishOptions, RuntimePublishResult, RuntimeQueryOptions, RuntimeQueryResult, RuntimeSource, RuntimeSubscribeOptions, RuntimeSubscription, RuntimeSubscriptionHandlers, RuntimeTransientQueryOptions } from './runtime-types.js';
 /** One signer-neutral owner of relay connections, live interests, local events and an outbox. */
 export declare class NostrRuntime {
     private readonly options;
@@ -25,7 +25,7 @@ export declare class NostrRuntime {
      * This request sends no AUTH. If the socket is already authenticated, its existing
      * connection identity still applies. Use an anonymous runtime when required.
      */
-    queryTransientRelay(relay: string, filters: NostrFilter[], options?: QueryOptions): Promise<RuntimeQueryResult>;
+    queryTransientRelay(relay: string, filters: NostrFilter[], options?: RuntimeTransientQueryOptions): Promise<RuntimeQueryResult>;
     ingest(raw: NostrEvent, source?: string): Promise<boolean>;
     private admit;
     publish(event: NostrEvent, options?: RuntimePublishOptions): Promise<RuntimePublishResult>;
@@ -38,6 +38,7 @@ export declare class NostrRuntime {
     removeSource(id: string): void;
     close(): Promise<void>;
     private startListener;
+    private acceptsListener;
     private verify;
     /** Return a write only when history must wait for admission. */
     private readEvent;

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.48
+
+- Add optional `beforeVerify` pre-verification filter hook on `NostrRuntimeOptions` (instance default), `RuntimeSubscribeOptions` / `RuntimeQueryOptions`, and `RuntimeTransientQueryOptions` (per-subscription override, or `null` to opt out on a shared runtime). Incoming relay, custom `RuntimeSource`, and local-cache events rejected by `beforeVerify` skip cloning, serialization, SHA-256 hashing, Schnorr verification, and store admission without recording `verificationFailures` or errors; NIP-77 reconciliation is skipped for pre-filtered batches; `RuntimeMetrics.filteredEvents` tracks skipped events.
+
 ## 0.5.47
 
 - Add freestanding `secp256k1` (`v0.8.0`) + streaming SHA-256 WASM Nostr event verifier (`nostr-pubsub/verify`) with real BIP-340 multi-scalar batch verification, strict pre-WASM event validation, automatic background warmup, and transparent `nostr-tools/pure` fallback when WebAssembly is unavailable or not yet initialized.

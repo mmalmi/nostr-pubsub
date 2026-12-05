@@ -1,6 +1,13 @@
 import type { NostrEvent, NostrFilter, QueryOptions, NostrEventVerifier } from './types.js';
 import type { NostrEventPublisher, NostrEventReader, NostrEventSubscriber } from './event-bus.js';
 export type RuntimeCacheMode = 'cache-first' | 'network-only' | 'cache-only';
+/**
+ * Optional pre-verification filter evaluated on raw, unverified incoming events
+ * before event cloning, hash checks, or Schnorr signature verification.
+ * Returning `false` skips verification without recording an error; returning `true`
+ * never bypasses cryptographic verification.
+ */
+export type RuntimeBeforeVerify = (event: NostrEvent) => boolean;
 export interface RuntimePendingScope {
     attempts: number;
     updatedAt: number;
@@ -90,11 +97,20 @@ export interface RuntimeSubscribeOptions {
         graceMs?: number;
         ids?: boolean;
     };
+    /**
+     * Per-subscription pre-verification filter evaluated on raw incoming events before
+     * hash/signature verification. Pass `null` to disable a runtime-level `beforeVerify` default.
+     */
+    beforeVerify?: RuntimeBeforeVerify | null;
 }
 export interface RuntimeSubscription {
     close(): void;
 }
 export interface RuntimeQueryOptions extends QueryOptions, RuntimeSubscribeOptions {
+}
+export interface RuntimeTransientQueryOptions extends QueryOptions {
+    /** Per-query pre-verification filter; pass `null` to disable a runtime-level `beforeVerify` default. */
+    beforeVerify?: RuntimeBeforeVerify | null;
 }
 export interface RuntimePublishOptions {
     relays?: readonly string[];
@@ -132,6 +148,7 @@ export interface RuntimeMetrics {
     receivedEvents: number;
     deliveredEvents: number;
     duplicateEvents: number;
+    filteredEvents: number;
     verificationFailures: number;
 }
 /** Optional, best-effort NIP-77 gap recovery alongside normal cache/live subscriptions.
@@ -158,6 +175,8 @@ export interface NostrRuntimeOptions {
     sources?: readonly RuntimeSource[];
     websocketImplementation?: typeof WebSocket;
     reconciliation?: RuntimeReconciliationOptions;
+    /** Default pre-verification filter for incoming subscription/query events. */
+    beforeVerify?: RuntimeBeforeVerify;
     verifyEvent?: NostrEventVerifier;
     signAuthEvent?: (relay: string, event: import('nostr-tools').EventTemplate) => Promise<NostrEvent>;
     batchWindowMs?: number;
