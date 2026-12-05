@@ -1,5 +1,5 @@
 import { AbstractSimplePool, type AbstractPoolConstructorOptions } from 'nostr-tools/abstract-pool';
-import { verifyEvent } from 'nostr-tools/pure';
+import { verifyEvent } from './verify.js';
 import { normalizeURL } from 'nostr-tools/utils';
 
 /** Maximum relay-supplied rate-limit delay honored (1 hour). */

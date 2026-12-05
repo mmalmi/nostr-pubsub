@@ -1,5 +1,5 @@
 import { RateLimitAwarePool, withPublishRateLimit } from './relay-rate-limit.js';
-import { verifyEvent } from 'nostr-tools/pure';
+import { verifyEvent } from './verify.js';
 import { matchNostrFilter, subscriptionFiltersMatch } from './filter.js';
 import { createSimplePoolNostrRelayVerificationBoundary } from './relay-verification-boundary.js';
 import { verifyNostrEvent, validateQueryOptions } from './types.js';

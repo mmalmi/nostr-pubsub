@@ -1,0 +1,9 @@
+{
+  "repository": "https://github.com/bitcoin-core/secp256k1",
+  "tag": "v0.8.0",
+  "commit": "6e2c8bc4ecdc6e71dbe7a368f360d8d453ce435d",
+  "tarballUrl": "https://github.com/bitcoin-core/secp256k1/archive/6e2c8bc4ecdc6e71dbe7a368f360d8d453ce435d.tar.gz",
+  "tarballSha256": "3fe9fd705f4fdf2fe90d6e04b6c1fedd7e8f244a119315886f6468f52c2dfc33",
+  "ecmultWindowSize": 6,
+  "widemul": "int64"
+}

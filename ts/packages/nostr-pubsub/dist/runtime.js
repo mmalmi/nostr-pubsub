@@ -1,7 +1,7 @@
 import { pendingPublications, publicationLaneAllows, publicationOptions, updatePublicationScope } from './runtime-outbox.js';
 import { RelayRateLimitError } from './relay-rate-limit.js';
 import { subscriptionFiltersMatch } from './filter.js';
-import { verifyEvent } from 'nostr-tools/pure';
+import { verifyEvent } from './verify.js';
 import { verifyNostrEvent, validateQueryOptions } from './types.js';
 import { localIndexSource } from './source.js';
 import { MemoryEventStore, abortError, expired, selectStoredEvents, admitRuntimeEvent } from './runtime-store.js';

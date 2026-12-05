@@ -1,4 +1,5 @@
-import { verifiedSymbol, verifyEvent } from 'nostr-tools/pure';
+import { verifiedSymbol } from 'nostr-tools/pure';
+import { verifyEvent } from './verify.js';
 const verifiedEventVerifiers = new WeakMap();
 const NOSTR_HEX_32_BYTES = /^[0-9a-f]{64}$/;
 const NOSTR_HEX_64_BYTES = /^[0-9a-f]{128}$/;

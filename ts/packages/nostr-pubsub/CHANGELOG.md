@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.47
+
+- Add freestanding `secp256k1` (`v0.8.0`) + streaming SHA-256 WASM Nostr event verifier (`nostr-pubsub/verify`) with real BIP-340 multi-scalar batch verification, strict pre-WASM event validation, automatic background warmup, and transparent `nostr-tools/pure` fallback when WebAssembly is unavailable or not yet initialized.
+
 ## 0.5.46
 
 Add opt-in own-author NIP-65 write routing to the SimplePool transport and durable relay queue. Pass the active account's latest signed list with `getOwnRelayList` or the queue's `ownRelayList` option. Configured destinations still receive the event. Read-only entries and lists signed by another account add no destinations. Export the same selection through `publicationRelays`.

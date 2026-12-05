@@ -9,6 +9,19 @@ export type {
   SourceId,
 } from './types.js';
 export { PubsubError, verifyNostrEvent, verifyNostrEventsWith } from './types.js';
+export {
+  MAX_NOSTR_VERIFY_BATCH_CHUNK_EVENTS,
+  MAX_NOSTR_VERIFY_EVENT_BYTES,
+  createNostrVerifier,
+  isWasmVerifierReady,
+  verifyEvent,
+  verifyEventsBatch,
+  verifyEventsBatchSync,
+  warmupVerifier,
+  type CreateNostrVerifierOptions,
+  type NostrVerifier,
+  type VerifyEventsBatchOptions,
+} from './verify.js';
 
 export {
   CAP_HASHTREE_FETCH,

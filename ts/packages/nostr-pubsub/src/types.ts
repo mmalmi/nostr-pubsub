@@ -1,6 +1,7 @@
 import type { Event, VerifiedEvent } from 'nostr-tools/core';
 import type { Filter } from 'nostr-tools/filter';
-import { verifiedSymbol, verifyEvent } from 'nostr-tools/pure';
+import { verifiedSymbol } from 'nostr-tools/pure';
+import { verifyEvent } from './verify.js';
 
 const verifiedEventVerifiers = new WeakMap<NostrVerifiedEvent, NostrEventVerifier | 'batch'>();
 const NOSTR_HEX_32_BYTES = /^[0-9a-f]{64}$/;

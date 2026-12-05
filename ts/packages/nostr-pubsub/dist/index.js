@@ -1,4 +1,5 @@
 export { PubsubError, verifyNostrEvent, verifyNostrEventsWith } from './types.js';
+export { MAX_NOSTR_VERIFY_BATCH_CHUNK_EVENTS, MAX_NOSTR_VERIFY_EVENT_BYTES, createNostrVerifier, isWasmVerifierReady, verifyEvent, verifyEventsBatch, verifyEventsBatchSync, warmupVerifier, } from './verify.js';
 export { CAP_HASHTREE_FETCH, EventSourceKind, SOURCE_PRIORITY_FIPS_ENDPOINT, SOURCE_PRIORITY_LOCAL_INDEX, SOURCE_PRIORITY_PEER, SOURCE_PRIORITY_RELAY, fipsEndpointSource, localIndexSource, peerSource, relaySource, sourceKindDefaultPriority, } from './source.js';
 export { allowWithPriority, decisionPriority, drop, reportParts, throttle, } from './policy.js';
 export { cloneFilter, createEventRetentionPolicy, filterLimit, filtersMatch, retentionAcceptsEvent, subscriptionFiltersMatch, } from './filter.js';
