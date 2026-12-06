@@ -18,9 +18,9 @@ repository = "https://github.com/mmalmi/nostr-pubsub"
 
 [workspace.dependencies]
 async-trait = "0.1"
-nvpn-fips-core = { version = "=0.4.132" }
+nvpn-fips-core = { version = "=0.4.133" }
 nvpn-fips-tcp = { version = "=0.2.7" }
-nvpn-fips-tcp-endpoint = { version = "=0.2.66" }
+nvpn-fips-tcp-endpoint = { version = "=0.2.67" }
 nostr = "0.44.3"
 nostr-sdk = "0.44.1"
 nostr-pubsub = { version = "0.1.26", path = "crates/nostr-pubsub" }
