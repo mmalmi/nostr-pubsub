@@ -7,6 +7,7 @@ import { localIndexSource } from './source.js';
 import { MemoryEventStore, abortError, expired, selectStoredEvents, admitRuntimeEvent } from './runtime-store.js';
 import { RuntimeInterests } from './runtime-interests.js';
 import { RuntimeRelays, boundedVerifier } from './runtime-relays.js';
+import { asError, boundedPromise } from './runtime-relay-batch.js';
 import { predicateChecker, resolvePredicate, runPredicate } from './raw-event-filter.js';
 const MAX_TIMER_MS = 2_147_483_647;
 /** One signer-neutral owner of relay connections, live interests, local events and an outbox. */
@@ -34,6 +35,7 @@ export class NostrRuntime {
         this.relays = new RuntimeRelays({ ...options, store: this.store }, this.verifier, {
             onFiltered: () => { this.counters.filteredEvents++; },
             onVerificationFailure: () => { this.counters.verificationFailures++; },
+            onDuplicate: () => { this.counters.receivedEvents++; this.counters.duplicateEvents++; },
         });
         for (const source of options.sources ?? [])
             this.sources.set(source.id, source);
@@ -87,7 +89,10 @@ export class NostrRuntime {
             const cancel = () => { subscription?.close(); reject(abortError(options.signal?.reason)); };
             options.signal?.addEventListener('abort', cancel, { once: true });
             subscription = this.subscribe(filters, {
-                onEvent: (event) => events.set(event.id, event),
+                onEvent: (event, info) => {
+                    events.set(event.id, event);
+                    options.onEvent?.(event, info);
+                },
                 onEose: (completion) => {
                     subscription?.close();
                     options.signal?.removeEventListener('abort', cancel);
@@ -262,7 +267,13 @@ export class NostrRuntime {
             if (listener.options.relays?.length !== 0) {
                 for (const url of this.relayScope(listener))
                     listener.pending.add(url);
-                const subscription = this.relays.subscribe(listener.filters, (event, source) => this.receive(listener, event, source, false, true), (source, complete, error) => this.sourceState(listener, source, complete, error), { relays: listener.options.relays, isolated: listener.options.isolated, beforeParse: listener.beforeParse, beforeVerify: listener.beforeVerify });
+                const subscription = this.relays.subscribe(listener.filters, (event, source) => this.receive(listener, event, source, false, true, true), (source, complete, error) => this.sourceState(listener, source, complete, error), {
+                    relays: listener.options.relays,
+                    isolated: listener.options.isolated,
+                    beforeParse: listener.beforeParse,
+                    beforeVerify: listener.beforeVerify,
+                    hasSeen: (id, relayUrl) => listener.seen.has(listener.options.isolated ? `${relayUrl}:${id}` : id),
+                });
                 listener.closers.set('relay-transport', () => subscription.close());
             }
             for (const source of this.sources.values())
@@ -305,12 +316,13 @@ export class NostrRuntime {
         }
     }
     /** Return a write only when history must wait for admission. */
-    readEvent(listener, raw, source, durable = false, prechecked = false) {
+    readEvent(listener, raw, source, durable = false, prechecked = false, preverified = false) {
         if (!prechecked && !this.acceptsListener(listener, raw)) {
             this.counters.filteredEvents++;
             return;
         }
-        const event = this.verify(raw);
+        // Relay deliveries arrive already verified and frozen with `this.verifier`.
+        const event = preverified ? raw : this.verify(raw);
         if (!durable && listener.options.persist !== 'background')
             return this.admit(event, source, listener);
         this.deliver(listener, event, { source, cached: false }, true);
@@ -376,7 +388,7 @@ export class NostrRuntime {
             }
         }
     }
-    receive(listener, event, source, durable = false, prechecked = false) {
+    receive(listener, event, source, durable = false, prechecked = false, preverified = false) {
         if (listener.stopped)
             return;
         if (!prechecked && !this.acceptsListener(listener, event)) {
@@ -391,7 +403,7 @@ export class NostrRuntime {
             return;
         }
         try {
-            this.readEvent(listener, event, source, durable, true)?.catch(error => this.report(listener, error));
+            this.readEvent(listener, event, source, durable, true, preverified)?.catch(error => this.report(listener, error));
         }
         catch (error) {
             this.report(listener, error);
@@ -543,7 +555,7 @@ export class NostrRuntime {
             if (!source.publish || (options.sources ? !options.sources.includes(source.id) : options.relays !== undefined))
                 continue;
             const attempt = { id: source.id, remote: source.publishAcceptance !== 'queued', result: Promise.resolve() };
-            attempt.result = bounded(source.publish(event, localIndexSource('runtime-outbox')).then((report) => {
+            attempt.result = boundedPromise(source.publish(event, localIndexSource('runtime-outbox')).then((report) => {
                 if (!report.accepted)
                     throw new Error(report.reason ?? 'Publication rejected');
                 if (report.remoteAccepted === true)
@@ -603,10 +615,3 @@ export class NostrRuntime {
     }
 }
 export function createNostrRuntime(options = {}) { return new NostrRuntime(options); }
-function asError(error) { return error instanceof Error ? error : new Error(String(error)); }
-function bounded(promise, timeout) {
-    return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('Nostr source publication timed out')), timeout);
-        promise.then((value) => { clearTimeout(timer); resolve(value); }, (error) => { clearTimeout(timer); reject(error); });
-    });
-}

@@ -1,8 +1,7 @@
 import { verifiedSymbol } from 'nostr-tools/pure';
 import { verifyEvent } from './verify.js';
+import { isLowerHex } from './verify-wasm-runtime.js';
 const verifiedEventVerifiers = new WeakMap();
-const NOSTR_HEX_32_BYTES = /^[0-9a-f]{64}$/;
-const NOSTR_HEX_64_BYTES = /^[0-9a-f]{128}$/;
 export function validateQueryOptions(options) {
     if (options.limit !== undefined &&
         (!Number.isSafeInteger(options.limit) || options.limit < 0)) {
@@ -95,10 +94,8 @@ function cloneNostrEvent(event) {
         const tags = event.tags;
         const content = event.content;
         const sig = event.sig;
-        if (typeof id !== 'string' ||
-            !NOSTR_HEX_32_BYTES.test(id) ||
-            typeof pubkey !== 'string' ||
-            !NOSTR_HEX_32_BYTES.test(pubkey) ||
+        if (!isLowerHex(id, 64) ||
+            !isLowerHex(pubkey, 64) ||
             !Number.isSafeInteger(createdAt) ||
             createdAt < 0 ||
             !Number.isSafeInteger(kind) ||
@@ -107,8 +104,7 @@ function cloneNostrEvent(event) {
             !Array.isArray(tags) ||
             tags.some((tag) => !Array.isArray(tag) || tag.some((item) => typeof item !== 'string')) ||
             typeof content !== 'string' ||
-            typeof sig !== 'string' ||
-            !NOSTR_HEX_64_BYTES.test(sig)) {
+            !isLowerHex(sig, 128)) {
             throw new TypeError('invalid event');
         }
         return {

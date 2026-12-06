@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  typescript:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      npm_config_ignore_scripts: 'true'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Install verified Node.js and pnpm
+        run: |
+          set -euo pipefail
+          root="${RUNNER_TEMP:?}/nostr-pubsub-ci-tools"
+          mkdir -p "$root/bin" "$root/downloads"
+          fetch() {
+            local name="$1" digest="$2" url="$3"
+            curl --fail --location --retry 2 --connect-timeout 10 --max-time 240 \
+              --output "$root/downloads/$name" "$url"
+            echo "$digest  $root/downloads/$name" | sha256sum --check --strict
+          }
+          fetch node.tar.xz 48cc0e21e048790e54c0cf5749c2725005313d652651c40b7a21feb9697aaf75 \
+            https://nodejs.org/dist/v24.22.2/node-v24.22.2-linux-x64.tar.xz
+          tar -xJf "$root/downloads/node.tar.xz" -C "$root"
+
+          fetch pnpm.tgz deafa7ec98a1218b6a047289b92fbe2395c1e22d3495bb711653013218ee15ee \
+            https://registry.npmjs.org/pnpm/-/pnpm-11.7.0.tgz
+          mkdir -p "$root/pnpm"
+          tar -xzf "$root/downloads/pnpm.tgz" -C "$root/pnpm"
+          ln -s "$root/pnpm/package/bin/pnpm.mjs" "$root/bin/pnpm"
+
+          printf '%s\n' "$root/node-v24.22.2-linux-x64/bin" "$root/bin" >> "$GITHUB_PATH"
+
+      - name: Install locked workspace dependencies
+        working-directory: ts
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Check, build, and test TypeScript workspace
+        working-directory: ts
+        run: |
+          pnpm check
+          pnpm build
+          pnpm test
+
+      - name: Verify committed dist matches fresh build
+        run: git diff --exit-code -- ts/packages/nostr-pubsub/dist
+
+  rust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Check Rust clippy and tests
+        run: |
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo test --locked --workspace --lib
+          cargo test --locked -p nostr-pubsub@0.1.26 --test typescript_interop

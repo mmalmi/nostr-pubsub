@@ -2,6 +2,7 @@
 name = "nostr-pubsub-social-graph"
 version = "0.3.5"
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
@@ -13,7 +14,7 @@ exclude = ["Cargo.lock", "tests/**", "src/reputation_tests.rs", "src/reputation_
 [dependencies]
 async-trait.workspace = true
 nostr.workspace = true
-nostr-pubsub = { version = "0.1.24", path = "../nostr-pubsub" }
+nostr-pubsub.workspace = true
 nostr-social-graph.workspace = true
 uuid.workspace = true
 

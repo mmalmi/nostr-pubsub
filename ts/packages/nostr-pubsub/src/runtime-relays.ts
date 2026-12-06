@@ -1,22 +1,69 @@
 import type { RelayConnection } from './relay-connection.js';
 import { RelayPool, type SubCloser } from './relay-pool.js';
 import { verifyEvent } from './verify.js';
-import { compileNostrFilter, matchCompiledFilter, matchCompiledFilterHeader, type CompiledNostrFilter } from './filter.js';
+import { matchCompiledFilter, matchCompiledFilterHeader } from './filter.js';
 import { isRawEventShape, predicateChecker, resolvePredicate, type RawEventFrameHeader } from './raw-event-filter.js';
-import { RuntimeInterests } from './runtime-interests.js';
 import { verifyNostrEvent, validateQueryOptions, type NostrEvent, type NostrEventVerifier, type NostrFilter, type NostrVerifiedEvent } from './types.js';
 import type { NostrRuntimeOptions, RuntimeBeforeParse, RuntimeBeforeVerify, RuntimeQueryResult, RuntimeRelayStats, RuntimeTransientQueryOptions } from './runtime-types.js';
 import { RuntimeReconciliation } from './runtime-reconciliation.js';
 import { abortError, expired, selectStoredEvents } from './runtime-store.js';
+import { boundedVerifier } from './runtime-verifier.js';
+import {
+  authenticateRelay,
+  buildBatchPlan,
+  errorText,
+  filterKey,
+  jsonBytes,
+  normalizeRelays,
+  positive,
+  sameStringArray,
+  uniqueFilters,
+  type BatchPlan,
+} from './runtime-relay-batch.js';
 
-type Scope = { relays?: readonly string[]; isolated?: boolean; transient?: boolean; beforeParse?: RuntimeBeforeParse; beforeVerify?: RuntimeBeforeVerify };
-type Entry = { isolated: boolean; transient: boolean; relays?: readonly string[]; filters: NostrFilter[]; beforeParse?: RuntimeBeforeParse; beforeVerify?: RuntimeBeforeVerify; event: (event: NostrVerifiedEvent, relay: string) => void; state: (relay: string, complete: boolean, error?: string) => void; closed: boolean; batch?: Batch };
-type Hooks = { onFiltered?: () => void; onVerificationFailure?: () => void };
-type Link = { generation: number; close?: () => void; timer?: ReturnType<typeof setTimeout>; attempts: number; eosed: boolean; authenticating?: boolean; latest: Map<string, number> };
-type Batch = { entries: Entry[]; links: Map<string, Link>; closed: boolean; reopenTimer?: ReturnType<typeof setTimeout> };
+export { boundedVerifier, filterKey };
+
+type Scope = {
+  relays?: readonly string[];
+  isolated?: boolean;
+  transient?: boolean;
+  beforeParse?: RuntimeBeforeParse;
+  beforeVerify?: RuntimeBeforeVerify;
+  hasSeen?: (id: string, relay: string) => boolean;
+};
+type Entry = {
+  isolated: boolean;
+  transient: boolean;
+  relays?: readonly string[];
+  filters: NostrFilter[];
+  beforeParse?: RuntimeBeforeParse;
+  beforeVerify?: RuntimeBeforeVerify;
+  hasSeen?: (id: string, relay: string) => boolean;
+  event: (event: NostrVerifiedEvent, relay: string) => void;
+  state: (relay: string, complete: boolean, error?: string) => void;
+  closed: boolean;
+  batch?: Batch;
+};
+type Hooks = { onFiltered?: () => void; onVerificationFailure?: () => void; onDuplicate?: () => void };
+type Link = {
+  generation: number;
+  close?: () => void;
+  timer?: ReturnType<typeof setTimeout>;
+  attempts: number;
+  eosed: boolean;
+  authenticating?: boolean;
+  needsNarrowing?: boolean;
+  latest: Map<string, number>;
+};
+type Batch = {
+  entries: Entry[];
+  links: Map<string, Link>;
+  plan?: BatchPlan<Entry>;
+  closed: boolean;
+  reopenTimer?: ReturnType<typeof setTimeout>;
+};
 const MAX_TRANSIENT_RESULTS = 256;
 const MAX_TIMER_MS = 2_147_483_647;
-const utf8Encoder = new TextEncoder();
 
 /** Batches OR filters without merging their fields, preserving recipient/author intersections. */
 export class RuntimeRelays {
@@ -26,6 +73,7 @@ export class RuntimeRelays {
   private relays: string[];
   private readonly batches = new Set<Batch>();
   private readonly transientQueries = new Set<() => void>();
+  private readonly relayBackoff = new Map<string, { attempts: number; nextRetryAt: number; reason: string }>();
   private pending: Entry[] = [];
   private timer?: ReturnType<typeof setTimeout>;
   private stopped = false;
@@ -79,6 +127,9 @@ export class RuntimeRelays {
         clearTimeout(timer);
         this.transientQueries.delete(onClose);
         options.signal?.removeEventListener('abort', onAbort);
+        if (!this.relays.includes(url) && !this.usesRelay(url)) {
+          this.pool.closeIfIdle(url);
+        }
       };
       const finish = (reason: RuntimeQueryResult['reason'], error?: string): void => {
         cleanup();
@@ -89,7 +140,10 @@ export class RuntimeRelays {
         });
       };
       const subscription = this.subscribe(boundedFilters, (event) => {
-        if (events.size < limit && !events.has(event.id) && !expired(event)) events.set(event.id, event);
+        if (events.size < limit && !events.has(event.id) && !expired(event)) {
+          events.set(event.id, event);
+          options.onEvent?.(event);
+        }
       }, (_source, complete, error) => {
         finish(complete ? 'eose' : events.size ? 'closed' : 'unavailable', error);
       }, { relays: [url], isolated: true, transient: true, beforeParse, beforeVerify });
@@ -98,10 +152,15 @@ export class RuntimeRelays {
       options.signal?.addEventListener('abort', onAbort, { once: true });
     });
   }
-  subscribe(filters: NostrFilter[], event: Entry['event'], state: Entry['state'], { relays, isolated = false, transient = false, beforeParse, beforeVerify }: Scope = {}): SubCloser {
+  subscribe(filters: NostrFilter[], event: Entry['event'], state: Entry['state'], { relays, isolated = false, transient = false, beforeParse, beforeVerify, hasSeen }: Scope = {}): SubCloser {
     if (this.stopped) throw new Error('Nostr runtime is closed');
     if (filters.length > this.maxFilters || jsonBytes(filters) > this.maxBytes) throw new RangeError('Nostr subscription exceeds filter batch bounds');
-    const entry: Entry = { isolated, transient, relays: relays === undefined ? undefined : normalizeRelays(relays), filters: structuredClone(filters), beforeParse, beforeVerify, event, state, closed: false };
+    const entry: Entry = {
+      isolated, transient,
+      relays: relays === undefined ? undefined : normalizeRelays(relays),
+      filters: structuredClone(filters),
+      beforeParse, beforeVerify, hasSeen, event, state, closed: false,
+    };
     this.pending.push(entry);
     if (!this.timer) this.timer = setTimeout(() => this.flush(), this.options.batchWindowMs ?? 10);
     return { close: () => {
@@ -109,21 +168,16 @@ export class RuntimeRelays {
       entry.closed = true;
       const batch = entry.batch;
       if (!batch) return;
-      if (batch.entries.every((entry) => entry.closed)) { this.closeBatch(batch); return; }
-      // UI unsubscriptions arrive as separate worker tasks. Debounce teardown
-      // within the batch window so mid-burst closes do not cause a REQ storm.
-      if (batch.reopenTimer) clearTimeout(batch.reopenTimer);
-      batch.reopenTimer = setTimeout(() => {
-        batch.reopenTimer = undefined;
-        if (!batch.closed) this.reopen(batch);
-      }, this.options.batchWindowMs ?? 10);
+      if (batch.entries.every((item) => item.closed)) { this.closeBatch(batch); return; }
+      this.scheduleReopen(batch);
     } };
   }
   setRelays(urls: readonly string[]): void {
     const next = normalizeRelays(urls);
     const removed = this.relays.filter((url) => !next.includes(url));
     this.relays = next;
-    for (const batch of this.batches) if (batch.entries[0]?.relays === undefined) this.reopen(batch);
+    this.relayBackoff.clear();
+    for (const batch of this.batches) if (batch.entries[0]?.relays === undefined) this.reopen(batch, true);
     const scoped = new Set([...this.batches].flatMap((batch) => [...(batch.entries[0]?.relays ?? [])]));
     this.pool.close(removed.filter((url) => !scoped.has(url)));
   }
@@ -136,6 +190,7 @@ export class RuntimeRelays {
   private async publishOne(url: string, event: NostrEvent): Promise<void> {
     const timeout = this.options.publishTimeoutMs ?? 5000;
     const relay = await this.pool.ensureRelay(url, { connectionTimeout: timeout });
+    this.relayBackoff.delete(url);
     try { await relay.publish(event, timeout); }
     catch (error) {
       if (!errorText(error).startsWith('auth-required:') || !this.options.signAuthEvent) throw error;
@@ -149,8 +204,24 @@ export class RuntimeRelays {
     if (this.timer) clearTimeout(this.timer);
     this.pending = [];
     for (const batch of [...this.batches]) this.closeBatch(batch);
+    this.relayBackoff.clear();
     this.reconciliation?.close();
     this.pool.destroy();
+  }
+  private usesRelay(url: string): boolean {
+    for (const batch of this.batches) {
+      if (!batch.closed && batch.links.has(url)) return true;
+    }
+    return false;
+  }
+  private scheduleReopen(batch: Batch): void {
+    // UI unsubscriptions arrive as separate worker tasks. Debounce teardown
+    // within the batch window so mid-burst closes do not cause a REQ storm.
+    if (batch.reopenTimer) clearTimeout(batch.reopenTimer);
+    batch.reopenTimer = setTimeout(() => {
+      batch.reopenTimer = undefined;
+      if (!batch.closed) this.reopen(batch, false);
+    }, this.options.batchWindowMs ?? 10);
   }
   private flush(): void {
     this.timer = undefined;
@@ -181,48 +252,98 @@ export class RuntimeRelays {
     const batch: Batch = { entries, links: new Map(), closed: false };
     for (const entry of entries) entry.batch = batch;
     this.batches.add(batch);
-    this.reopen(batch);
+    this.reopen(batch, true);
   }
-  private reopen(batch: Batch): void {
+  private reopen(batch: Batch, forceRelays: boolean): void {
     if (batch.reopenTimer) clearTimeout(batch.reopenTimer);
     batch.reopenTimer = undefined;
-    for (const link of batch.links.values()) this.closeLink(link);
-    batch.links.clear();
     batch.entries = batch.entries.filter((entry) => !entry.closed);
     if (!batch.entries.length) { this.closeBatch(batch); return; }
-    for (const url of batch.entries[0]!.relays ?? this.relays) {
-      const link: Link = { generation: 0, attempts: 0, eosed: false, latest: new Map() };
-      batch.links.set(url, link);
-      void this.connect(batch, url, link);
+
+    const nextPlan = buildBatchPlan(batch.entries);
+    const sameKeys = batch.plan !== undefined && sameStringArray(batch.plan.keys, nextPlan.keys);
+    const targetUrls = batch.entries[0]!.relays ?? this.relays;
+    const targetSet = new Set(targetUrls);
+    const sameRelays = targetUrls.length === batch.links.size && targetUrls.every((url) => batch.links.has(url));
+    batch.plan = nextPlan;
+
+    if (!forceRelays && sameKeys && sameRelays) return;
+
+    for (const [url, link] of [...batch.links]) {
+      if (!targetSet.has(url)) {
+        this.closeLink(link);
+        batch.links.delete(url);
+      }
+    }
+    for (const url of targetUrls) {
+      const existing = batch.links.get(url);
+      if (existing) {
+        if (!forceRelays && !existing.eosed) {
+          // Avoid cancelling an in-flight historical REQ mid-stream; narrow once after EOSE.
+          existing.needsNarrowing = true;
+          continue;
+        }
+        this.closeLink(existing);
+        existing.needsNarrowing = false;
+        void this.connect(batch, url, existing);
+      } else {
+        const link: Link = { generation: 0, attempts: 0, eosed: false, latest: new Map() };
+        batch.links.set(url, link);
+        void this.connect(batch, url, link);
+      }
     }
   }
   private async connect(batch: Batch, url: string, link: Link): Promise<void> {
     const generation = ++link.generation;
     const current = (): boolean => !this.stopped && !batch.closed && generation === link.generation;
+    const transient = batch.entries[0]?.transient === true;
+    const backoff = this.relayBackoff.get(url);
+    if (backoff && Date.now() < backoff.nextRetryAt) {
+      for (const entry of batch.entries) if (!entry.closed) entry.state(url, false, backoff.reason);
+      if (!transient && current()) {
+        link.timer = setTimeout(() => {
+          link.timer = undefined;
+          link.authenticating = false;
+          if (current()) void this.connect(batch, url, link);
+        }, Math.max(1, backoff.nextRetryAt - Date.now()));
+      }
+      return;
+    }
     try {
       const relay = await this.pool.ensureRelay(url);
+      this.relayBackoff.delete(url);
       if (!current()) return;
-      const transient = batch.entries[0]!.transient;
-      const { original, keys, compiled, owners } = indexBatchFilters(batch.entries);
-      if (!original.length) return;
-      const batchIndex = original.length > 4 ? buildBatchIndex(original) : undefined;
-      const allIndices = original.map((_, index) => index);
-      const filters = original.map((filter, index) => {
-        const latest = link.latest.get(keys[index]!);
+      const initialPlan = batch.plan ?? buildBatchPlan(batch.entries);
+      if (!initialPlan.original.length) return;
+      const filters = initialPlan.original.map((filter, index) => {
+        const latest = link.latest.get(initialPlan.keys[index]!);
         return link.eosed && latest !== undefined
           ? { ...filter, since: Math.max(filter.since ?? 0, latest - 1) }
-          : structuredClone(filter);
+          : filter;
       });
       const subId = `pubsub-${++this.serial}`;
       let lastRawCheck: { id: string; pubkey: string; kind: number; created_at: number; check: (fn: RuntimeBeforeParse) => boolean } | undefined;
+      const alreadyHave = (id: string): boolean => {
+        if (!current()) return true;
+        let anyActive = false;
+        for (let i = 0; i < batch.entries.length; i++) {
+          const entry = batch.entries[i]!;
+          if (entry.closed) continue;
+          anyActive = true;
+          if (!entry.hasSeen || !entry.hasSeen(id, url)) return false;
+        }
+        if (anyActive) this.hooks.onDuplicate?.();
+        return anyActive;
+      };
       const rawGate = (header: RawEventFrameHeader, rawJson: string): boolean => {
         if (!current()) return false;
-        const indices = batchIndex ? batchIndex.candidatesForHeader(header) : allIndices;
+        const plan = batch.plan ?? initialPlan;
+        const indices = plan.batchIndex ? plan.batchIndex.candidatesForHeader(header) : plan.allIndices;
         let matchedAnyHeader = false;
         let check: ((fn: RuntimeBeforeParse) => boolean) | undefined;
         for (const idx of indices) {
-          if (!matchCompiledFilterHeader(compiled[idx]!, header)) continue;
-          const filterOwners = owners[idx]!;
+          if (!matchCompiledFilterHeader(plan.compiled[idx]!, header)) continue;
+          const filterOwners = plan.owners[idx]!;
           for (let j = 0; j < filterOwners.length; j++) {
             const entry = filterOwners[j]!;
             if (entry.closed) continue;
@@ -242,10 +363,11 @@ export class RuntimeRelays {
         if (matchedAnyHeader) this.hooks.onFiltered?.();
         return false;
       };
-      // Open the subscription directly on RelayConnection: rawGate filters frames before
-      // JSON.parse and deliver owns compiled, indexed NIP-01 matching + verification.
+      // Open the subscription directly on RelayConnection: alreadyHave skips seen verified IDs
+      // and rawGate filters frames before JSON.parse; deliver owns compiled matching + verification.
       const deliver = (raw: NostrEvent): void => {
         if (!current()) return;
+        const plan = batch.plan ?? initialPlan;
         const prevRaw = lastRawCheck;
         lastRawCheck = undefined;
         let parseCheck: ((fn: RuntimeBeforeParse) => boolean) | undefined =
@@ -253,16 +375,16 @@ export class RuntimeRelays {
             ? prevRaw.check
             : undefined;
         let verifyCheck: ((fn: RuntimeBeforeVerify) => boolean) | undefined;
-        const indices = batchIndex ? batchIndex.candidates(raw) : allIndices;
+        const indices = plan.batchIndex ? plan.batchIndex.candidates(raw) : plan.allIndices;
         const matchedFilters: number[] = [];
         const targets: Entry[] = [];
         let seenTarget: Entry | undefined;
         let targetSet: Set<Entry> | undefined;
         let matchedAnyFilter = false;
         for (const idx of indices) {
-          if (!matchCompiledFilter(compiled[idx]!, raw)) continue;
+          if (!matchCompiledFilter(plan.compiled[idx]!, raw)) continue;
           matchedFilters.push(idx);
-          const filterOwners = owners[idx]!;
+          const filterOwners = plan.owners[idx]!;
           for (let j = 0; j < filterOwners.length; j++) {
             const entry = filterOwners[j]!;
             if (entry.closed || entry === seenTarget || targetSet?.has(entry)) continue;
@@ -284,7 +406,7 @@ export class RuntimeRelays {
         catch { this.hooks.onVerificationFailure?.(); return; }
         const nowSeconds = Math.floor(Date.now() / 1000);
         for (let i = 0; i < matchedFilters.length; i++) {
-          const key = keys[matchedFilters[i]!]!;
+          const key = plan.keys[matchedFilters[i]!]!;
           link.latest.set(key, Math.max(link.latest.get(key) ?? 0, Math.min(event.created_at, nowSeconds)));
         }
         for (let i = 0; i < targets.length; i++) if (!targets[i]!.closed) targets[i]!.event(event, url);
@@ -293,12 +415,17 @@ export class RuntimeRelays {
         id: subId,
         wireFilters: filters,
         skipFilterMatching: true,
+        alreadyHaveEvent: alreadyHave,
         shouldProcessRaw: rawGate,
         onevent: deliver,
         oneose: () => {
           if (!current()) return;
           link.eosed = true; link.attempts = 0; link.authenticating = false;
           for (const entry of batch.entries) if (!entry.closed) entry.state(url, true);
+          if (link.needsNarrowing && current()) {
+            link.needsNarrowing = false;
+            this.scheduleReopen(batch);
+          }
         },
         onclose: (reason) => {
           if (!current()) return;
@@ -308,8 +435,8 @@ export class RuntimeRelays {
             // caller's deadline active while awaiting its acknowledgment.
             void authenticateRelay(relay, url, this.options.signAuthEvent, this.options.publishTimeoutMs ?? 5000)
               .then(() => { if (current()) void this.connect(batch, url, link); })
-              .catch(error => { if (current()) this.retry(batch, url, link, errorText(error)); });
-          } else this.retry(batch, url, link, reason);
+              .catch(error => { if (current()) this.retry(batch, url, link, errorText(error), false); });
+          } else this.retry(batch, url, link, reason, false);
         },
       });
       link.close = () => {
@@ -323,13 +450,24 @@ export class RuntimeRelays {
           link.close = () => { stop(); close?.(); };
         }
       }
-    } catch (error) { if (current()) this.retry(batch, url, link, errorText(error)); }
+    } catch (error) {
+      if (current()) this.retry(batch, url, link, errorText(error), !this.pool.listConnectionStatus().get(url));
+    }
   }
-  private retry(batch: Batch, url: string, link: Link, reason: string): void {
+  private retry(batch: Batch, url: string, link: Link, reason: string, recordConnectionFailure: boolean): void {
     this.closeLink(link);
     for (const entry of batch.entries) if (!entry.closed) entry.state(url, false, reason);
-    if (batch.closed) return;
-    const delay = Math.min(30000, (this.options.reconnectDelayMs ?? 500) * 2 ** Math.min(link.attempts++, 6));
+    const base = this.options.reconnectDelayMs ?? 500;
+    let delay: number;
+    if (recordConnectionFailure) {
+      const prev = this.relayBackoff.get(url);
+      const attempts = prev ? prev.attempts + 1 : 0;
+      delay = Math.min(30_000, base * 2 ** Math.min(attempts, 6));
+      this.relayBackoff.set(url, { attempts, nextRetryAt: Date.now() + delay, reason });
+    } else {
+      delay = Math.min(30_000, base * 2 ** Math.min(link.attempts++, 6));
+    }
+    if (batch.closed || batch.entries[0]?.transient) return;
     link.timer = setTimeout(() => { link.timer = undefined; link.authenticating = false; void this.connect(batch, url, link); }, delay);
   }
   private closeLink(link: Link): void {
@@ -345,87 +483,4 @@ export class RuntimeRelays {
     for (const link of batch.links.values()) this.closeLink(link);
     batch.links.clear(); this.batches.delete(batch);
   }
-}
-function uniqueFilters(entries: Entry[]): NostrFilter[] {
-  const filters = new Map<string, NostrFilter>();
-  for (const entry of entries) if (!entry.closed) for (const filter of entry.filters) filters.set(filterKey(filter), filter);
-  return [...filters.values()];
-}
-function indexBatchFilters(entries: Entry[]): { original: NostrFilter[]; keys: string[]; compiled: CompiledNostrFilter[]; owners: Entry[][] } {
-  const byKey = new Map<string, number>();
-  const original: NostrFilter[] = [];
-  const keys: string[] = [];
-  const compiled: CompiledNostrFilter[] = [];
-  const owners: Entry[][] = [];
-  for (const entry of entries) {
-    if (entry.closed) continue;
-    for (const filter of entry.filters) {
-      const key = filterKey(filter);
-      let index = byKey.get(key);
-      if (index === undefined) {
-        index = original.length;
-        byKey.set(key, index);
-        original.push(filter);
-        keys.push(key);
-        compiled.push(compileNostrFilter(filter));
-        owners.push([entry]);
-      } else if (!owners[index]!.includes(entry)) {
-        owners[index]!.push(entry);
-      }
-    }
-  }
-  return { original, keys, compiled, owners };
-}
-function buildBatchIndex(filters: readonly NostrFilter[]): RuntimeInterests<number> {
-  const index = new RuntimeInterests<number>();
-  for (let i = 0; i < filters.length; i++) index.add(i, [filters[i]!]);
-  return index;
-}
-export function filterKey(filter: NostrFilter): string {
-  return JSON.stringify(Object.fromEntries(Object.entries(filter).filter(([, value]) => value !== undefined).sort(([a], [b]) => a.localeCompare(b))));
-}
-function jsonBytes(value: unknown): number { return utf8Encoder.encode(JSON.stringify(value)).byteLength; }
-function positive(value: number | undefined, fallback: number): number {
-  const result = value ?? fallback;
-  if (!Number.isSafeInteger(result) || result < 1) throw new RangeError('Invalid runtime bounds');
-  return result;
-}
-function normalizeRelays(urls: readonly string[]): string[] {
-  return [...new Set(urls.map((url) => {
-    const parsed = new URL(url);
-    if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') throw new Error('Nostr relay must use ws or wss');
-    return parsed.toString();
-  }))];
-}
-function errorText(error: unknown): string { return error instanceof Error ? error.message : String(error); }
-
-async function authenticateRelay(
-  relay: RelayConnection,
-  url: string,
-  signAuthEvent: NonNullable<NostrRuntimeOptions['signAuthEvent']>,
-  timeoutMs: number,
-): Promise<void> {
-  await relay.auth(
-    async (template) => verifyNostrEvent(await signAuthEvent(url, template)),
-    timeoutMs,
-  );
-}
-
-/** Bound duplicate verification work without trusting event IDs or public verified markers. */
-export function boundedVerifier(verify: (event: NostrEvent) => boolean): (event: NostrEvent) => boolean {
-  const known = new Map<string, string>();
-  let retainedBytes = 0;
-  return (event) => {
-    const key = JSON.stringify([event.id, event.pubkey, event.sig, event.kind, event.created_at, event.tags, event.content]);
-    if (known.get(event.id) === key) { known.delete(event.id); known.set(event.id, key); return true; }
-    if (!verify(event)) return false;
-    const previous = known.get(event.id);
-    if (previous) retainedBytes -= previous.length * 2;
-    known.delete(event.id); known.set(event.id, key); retainedBytes += key.length * 2;
-    while (known.size > 2048 || retainedBytes > 8 * 1024 * 1024) {
-      const id = known.keys().next().value!;
-      retainedBytes -= known.get(id)!.length * 2; known.delete(id);
-    }
-    return true;
-  };
 }

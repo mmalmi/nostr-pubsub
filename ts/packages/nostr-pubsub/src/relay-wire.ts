@@ -108,3 +108,70 @@ export function closeSocketSilently(ws: WebSocket | undefined): void {
   ws.onerror = () => {};
   try { ws.close(); } catch { /* ignore */ }
 }
+
+export function createAuthTemplate(relayUrl: string, challenge: string): RelayAuthEventTemplate {
+  return {
+    kind: 22242,
+    created_at: Math.floor(Date.now() / 1000),
+    tags: [
+      ['relay', relayUrl],
+      ['challenge', challenge],
+    ],
+    content: '',
+  };
+}
+
+export function abortErrorFromSignal(signal: AbortSignal): Error {
+  return signal.reason instanceof Error ? signal.reason : new Error('connection aborted');
+}
+
+/** Isolate one caller's timeout and AbortSignal around a shared handshake promise. */
+export function awaitSharedConnect(
+  url: string,
+  handshake: Promise<void>,
+  options: { timeoutMs?: number; abort?: AbortSignal },
+  onRelease: (callerError?: Error) => void,
+): Promise<void> {
+  const { timeoutMs, abort: abortSignal } = options;
+  return new Promise<void>((resolve, reject) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const release = (callerError?: Error): void => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      abortSignal?.removeEventListener('abort', onAbort);
+      onRelease(callerError);
+    };
+
+    const onAbort = (): void => {
+      const error = abortErrorFromSignal(abortSignal!);
+      release(error);
+      reject(error);
+    };
+
+    abortSignal?.addEventListener('abort', onAbort, { once: true });
+    if (timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0) {
+      timer = setTimeout(() => {
+        const error = new Error(`connection to ${url} timed out`);
+        release(error);
+        reject(error);
+      }, timeoutMs);
+    }
+
+    handshake.then(
+      () => {
+        release();
+        resolve();
+      },
+      (error: unknown) => {
+        release();
+        reject(error instanceof Error ? error : new Error(String(error)));
+      },
+    );
+  });
+}

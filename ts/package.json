@@ -1,14 +1,14 @@
 {
   "name": "nostr-pubsub-ts-workspace",
-  "version": "0.5.20",
+  "version": "0.5.51",
   "private": true,
   "type": "module",
   "license": "MIT",
   "repository": "https://github.com/mmalmi/nostr-pubsub",
   "packageManager": "pnpm@11.7.0",
   "scripts": {
-    "build": "pnpm --filter nostr-pubsub build",
-    "test": "pnpm --filter nostr-pubsub test",
-    "check": "pnpm --filter nostr-pubsub check"
+    "build": "pnpm -r build",
+    "test": "pnpm -r test",
+    "check": "pnpm -r check"
   }
 }

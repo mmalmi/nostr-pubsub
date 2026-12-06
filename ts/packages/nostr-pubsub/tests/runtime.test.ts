@@ -375,9 +375,17 @@ describe('Nostr runtime over real relay sockets', () => {
     const signed = event('shared'); server.emit(signed);
     await until(() => deliveries === 20);
     expect(verifications).toBe(1);
+    // Already-seen listeners drop a forged duplicate pre-parse; a fresh listener verifies and rejects it.
+    server.events.length = 0;
+    let freshDeliveries = 0; let freshReady = false;
+    client.subscribe([{ kinds: [1], since: 20 }], {
+      onEvent: () => { freshDeliveries++; }, onEose: () => { freshReady = true; },
+    }, { cache: 'network-only' });
+    await until(() => freshReady);
     server.emit({ ...signed, content: 'forged' });
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(deliveries).toBe(20);
+    expect(freshDeliveries).toBe(0);
     expect(verifications).toBeGreaterThan(1);
   });
   it('treats missing and empty d tags as one address without deleting other identifiers', async () => {

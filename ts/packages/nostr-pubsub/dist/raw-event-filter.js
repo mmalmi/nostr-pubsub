@@ -20,6 +20,13 @@ function isLowerHex64At(s, start) {
     }
     return true;
 }
+function hasBackslash(s, start, end) {
+    for (let i = start; i < end; i++) {
+        if (s.charCodeAt(i) === 92)
+            return true;
+    }
+    return false;
+}
 function skipWs(s, pos) {
     const len = s.length;
     while (pos < len) {
@@ -127,9 +134,8 @@ export function extractRawEventHeader(json) {
     const subEnd = json.indexOf('"', subStart);
     if (subEnd === -1)
         return null;
-    // Bail out on escaped subscription IDs.
-    const subBs = json.indexOf('\\', subStart);
-    if (subBs !== -1 && subBs < subEnd)
+    // Bail out on escaped subscription IDs without scanning past subEnd.
+    if (hasBackslash(json, subStart, subEnd))
         return null;
     const subId = json.slice(subStart, subEnd);
     pos = skipWs(json, subEnd + 1);
@@ -163,8 +169,7 @@ export function extractRawEventHeader(json) {
         const keyEnd = json.indexOf('"', keyStart);
         if (keyEnd === -1)
             return null;
-        const keyBs = json.indexOf('\\', keyStart);
-        if (keyBs !== -1 && keyBs < keyEnd)
+        if (hasBackslash(json, keyStart, keyEnd))
             return null;
         const keyLen = keyEnd - keyStart;
         pos = skipWs(json, keyEnd + 1);

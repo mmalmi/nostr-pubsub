@@ -2,6 +2,7 @@
 name = "nostr-pubsub-reconcile"
 version = "0.1.5"
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Bounded, transport-independent Negentropy reconciliation for native and browser clients"

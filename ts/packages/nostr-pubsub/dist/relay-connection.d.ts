@@ -15,18 +15,23 @@ export declare class RelayConnection {
     private readonly openSubs;
     private readonly pendingOk;
     private ws?;
-    private connectPromise?;
-    private failPendingConnect?;
+    private handshakePromise?;
+    private abortHandshake?;
+    private connectWaiters;
     private authPromise?;
+    private authChallenge?;
     private isConnected;
     private subSerial;
     constructor(url: string, options?: RelayConnectionOptions);
     get connected(): boolean;
+    get connecting(): boolean;
+    get isIdle(): boolean;
     hasSubscription(id: string): boolean;
     connect(options?: {
         timeoutMs?: number;
         abort?: AbortSignal;
     }): Promise<void>;
+    private ensureHandshake;
     send(raw: string): void;
     trySend(raw: string): boolean;
     openSubscription(options: RelayOpenSubscriptionOptions<RelayConnection>): RelaySubscription;

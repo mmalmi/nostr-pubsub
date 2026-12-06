@@ -107,6 +107,8 @@ results have arrived. See the core package READMEs for the contract.
 - `nostr-pubsub`: core `EventBus`, route, source, query, policy, retention, and
   inv/want types, plus the transport-blind provider interface and explicit
   `local-only` / `direct-relay` / composed `router` modes.
+- `nostr-pubsub-reconcile`: bounded, transport-independent Negentropy
+  reconciliation shared between native and browser clients.
 - `nostr-pubsub-fips`: local-only `FipsEndpoint` provider over authenticated
   connected peers and FIPS service port 7368, with bounded replay for late
   subscribers.
@@ -222,7 +224,7 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 pnpm --dir ts --filter nostr-pubsub build
 pnpm --dir ts --filter nostr-pubsub check
 pnpm --dir ts --filter nostr-pubsub test
-cargo test --locked -p nostr-pubsub@0.1.19 --test typescript_interop
+cargo test --locked -p nostr-pubsub@0.1.26 --test typescript_interop
 cargo run --locked -p nostr-pubsub-sim -- --nodes 1000 --attackers 200
 cargo test --locked --release -p nostr-pubsub-sim --test release_gate -- \
   --ignored --nocapture --test-threads=1

@@ -62,3 +62,56 @@ export function closeSocketSilently(ws) {
     }
     catch { /* ignore */ }
 }
+export function createAuthTemplate(relayUrl, challenge) {
+    return {
+        kind: 22242,
+        created_at: Math.floor(Date.now() / 1000),
+        tags: [
+            ['relay', relayUrl],
+            ['challenge', challenge],
+        ],
+        content: '',
+    };
+}
+export function abortErrorFromSignal(signal) {
+    return signal.reason instanceof Error ? signal.reason : new Error('connection aborted');
+}
+/** Isolate one caller's timeout and AbortSignal around a shared handshake promise. */
+export function awaitSharedConnect(url, handshake, options, onRelease) {
+    const { timeoutMs, abort: abortSignal } = options;
+    return new Promise((resolve, reject) => {
+        let settled = false;
+        let timer;
+        const release = (callerError) => {
+            if (settled)
+                return;
+            settled = true;
+            if (timer !== undefined) {
+                clearTimeout(timer);
+                timer = undefined;
+            }
+            abortSignal?.removeEventListener('abort', onAbort);
+            onRelease(callerError);
+        };
+        const onAbort = () => {
+            const error = abortErrorFromSignal(abortSignal);
+            release(error);
+            reject(error);
+        };
+        abortSignal?.addEventListener('abort', onAbort, { once: true });
+        if (timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0) {
+            timer = setTimeout(() => {
+                const error = new Error(`connection to ${url} timed out`);
+                release(error);
+                reject(error);
+            }, timeoutMs);
+        }
+        handshake.then(() => {
+            release();
+            resolve();
+        }, (error) => {
+            release();
+            reject(error instanceof Error ? error : new Error(String(error)));
+        });
+    });
+}

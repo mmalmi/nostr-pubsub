@@ -13,6 +13,8 @@ export interface RelayPoolOptions {
     onRelayConnectionSuccess?: (url: string) => void;
     onRelayConnectionFailure?: (url: string) => void;
     trackRelays?: boolean;
+    maxSeenIds?: number;
+    maxSeenOn?: number;
     onnotice?: (url: string, message: string) => void;
 }
 export interface RelayPoolSubscribeParams {
@@ -35,6 +37,8 @@ export declare class RelayPool {
     private readonly relays;
     private readonly verifyEventFn;
     private readonly publishTimeout;
+    private readonly maxSeenIds;
+    private readonly maxSeenOn;
     private readonly websocketImplementation?;
     private readonly shouldProcessMessage?;
     private readonly onnotice?;
@@ -52,6 +56,7 @@ export declare class RelayPool {
     publish(relays: readonly string[], event: NostrEvent, params?: {
         maxWait?: number;
     }): Promise<string>[];
+    closeIfIdle(rawUrl: string): boolean;
     listConnectionStatus(): Map<string, boolean>;
     close(relays: readonly string[]): void;
     destroy(): void;

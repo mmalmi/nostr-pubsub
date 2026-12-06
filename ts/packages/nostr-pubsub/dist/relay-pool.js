@@ -11,6 +11,8 @@ export class RelayPool {
     relays = new Map();
     verifyEventFn;
     publishTimeout;
+    maxSeenIds;
+    maxSeenOn;
     websocketImplementation;
     shouldProcessMessage;
     onnotice;
@@ -18,6 +20,8 @@ export class RelayPool {
         this.verifyEventFn = options.verifyEvent ?? defaultVerifyEvent;
         this.maxWaitForConnection = options.maxWaitForConnection ?? 3_000;
         this.publishTimeout = options.publishTimeout ?? 4_500;
+        this.maxSeenIds = Math.max(1, options.maxSeenIds ?? 50_000);
+        this.maxSeenOn = Math.max(1, options.maxSeenOn ?? 20_000);
         this.websocketImplementation = options.websocketImplementation;
         this.shouldProcessMessage = options.shouldProcessMessage;
         this.allowConnectingToRelay = options.allowConnectingToRelay;
@@ -51,7 +55,7 @@ export class RelayPool {
             return relay;
         }
         catch (error) {
-            if (this.relays.get(normalized) === relay && !relay.connected) {
+            if (this.relays.get(normalized) === relay && !relay.connected && !relay.connecting) {
                 this.relays.delete(normalized);
             }
             throw error;
@@ -118,6 +122,11 @@ export class RelayPool {
             ? (relay, id) => {
                 let set = this.seenOn.get(id);
                 if (!set) {
+                    if (this.seenOn.size >= this.maxSeenOn) {
+                        const oldest = this.seenOn.keys().next().value;
+                        if (oldest !== undefined)
+                            this.seenOn.delete(oldest);
+                    }
                     set = new Set();
                     this.seenOn.set(id, set);
                 }
@@ -125,9 +134,18 @@ export class RelayPool {
                 params.receivedEvent?.(relay, id);
             }
             : params.receivedEvent;
+        const recordSeenId = (id) => {
+            if (seenIds.size >= this.maxSeenIds) {
+                const oldest = seenIds.values().next().value;
+                if (oldest !== undefined)
+                    seenIds.delete(oldest);
+            }
+            seenIds.add(id);
+        };
+        let declinedCount = 0;
         for (const url of uniqueUrls) {
             if (this.allowConnectingToRelay?.(url, ['read', [...filters]]) === false) {
-                finishOne(false, 'connection declined');
+                declinedCount += 1;
                 continue;
             }
             void this.ensureRelay(url)
@@ -146,7 +164,7 @@ export class RelayPool {
                     onevent: (event) => {
                         if (closed || seenIds.has(event.id))
                             return;
-                        seenIds.add(event.id);
+                        recordSeenId(event.id);
                         params.onevent?.(event);
                     },
                     oneose: () => {
@@ -171,6 +189,14 @@ export class RelayPool {
                 finishOne(false, error instanceof Error ? error.message : String(error));
             });
         }
+        if (declinedCount > 0) {
+            const count = declinedCount;
+            queueMicrotask(() => {
+                for (let i = 0; i < count && !closed; i++) {
+                    finishOne(false, 'connection declined');
+                }
+            });
+        }
         return {
             close: (reason = 'closed by caller') => {
                 if (closed)
@@ -192,35 +218,68 @@ export class RelayPool {
         return new Promise((resolve) => {
             const events = [];
             let done = false;
+            let sub;
             const finish = () => {
                 if (done)
                     return;
                 done = true;
-                sub.close('query complete');
+                sub?.close('query complete');
                 resolve(events);
             };
-            const sub = this.subscribe(relays, filterOrFilters, {
+            sub = this.subscribe(relays, filterOrFilters, {
                 id: params.id,
                 maxWait: params.maxWait,
                 onevent: (event) => events.push(event),
                 oneose: finish,
                 onclose: finish,
             });
+            if (done)
+                sub.close('query complete');
         });
     }
     publish(relays, event, params = {}) {
         const timeoutMs = params.maxWait ?? this.publishTimeout;
-        return dedupeRelayUrls(relays).map(async (url) => {
-            if (this.allowConnectingToRelay?.(url, ['write', event]) === false) {
-                throw new Error('Relay connection declined');
+        const inFlight = new Map();
+        return relays.map((rawUrl) => {
+            let url;
+            try {
+                url = normalizeRelayUrlKey(rawUrl);
             }
-            const relay = await this.ensureRelay(url, { connectionTimeout: timeoutMs }).catch((error) => {
-                this.onRelayConnectionFailure?.(url);
-                throw error;
-            });
-            this.onRelayConnectionSuccess?.(url);
-            return relay.publish(event, timeoutMs);
+            catch (error) {
+                return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+            }
+            const existing = inFlight.get(url);
+            if (existing)
+                return existing;
+            const attempt = (async () => {
+                if (this.allowConnectingToRelay?.(url, ['write', event]) === false) {
+                    throw new Error('Relay connection declined');
+                }
+                const relay = await this.ensureRelay(url, { connectionTimeout: timeoutMs }).catch((error) => {
+                    this.onRelayConnectionFailure?.(url);
+                    throw error;
+                });
+                this.onRelayConnectionSuccess?.(url);
+                return relay.publish(event, timeoutMs);
+            })();
+            inFlight.set(url, attempt);
+            return attempt;
         });
+    }
+    closeIfIdle(rawUrl) {
+        let normalized;
+        try {
+            normalized = normalizeRelayUrlKey(rawUrl);
+        }
+        catch {
+            return false;
+        }
+        const relay = this.relays.get(normalized);
+        if (!relay || !relay.isIdle || relay.connecting)
+            return false;
+        this.relays.delete(normalized);
+        relay.close('idle relay closed');
+        return true;
     }
     listConnectionStatus() {
         const statuses = new Map();

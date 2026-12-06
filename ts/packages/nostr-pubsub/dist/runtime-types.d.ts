@@ -128,8 +128,12 @@ export interface RuntimeSubscription {
     close(): void;
 }
 export interface RuntimeQueryOptions extends QueryOptions, RuntimeSubscribeOptions {
+    /** Optional progressive callback invoked for each matching event before query completion. */
+    onEvent?: RuntimeSubscriptionHandlers['onEvent'];
 }
 export interface RuntimeTransientQueryOptions extends QueryOptions {
+    /** Optional progressive callback invoked for each matching event before EOSE. */
+    onEvent?: (event: NostrEvent) => void;
     /** Per-query pre-parse filter; pass `null` to disable a runtime-level `beforeParse` default. */
     beforeParse?: RuntimeBeforeParse | null;
     /** Per-query pre-verification filter; pass `null` to disable a runtime-level `beforeVerify` default. */

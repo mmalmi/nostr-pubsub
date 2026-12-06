@@ -85,7 +85,8 @@ export class FipsNostrPubsubClient {
         for (const subscriptionId of [...this.subscriptions.keys()]) {
             this.closeSubscription(subscriptionId);
         }
-        await this.idle();
+        // A departed peer can reject the final flush; always dispose the TCP transport.
+        await this.idle().catch((error) => this.report(error, { operation: 'send' }));
         this.removePeerListener?.();
         this.removePeerListener = undefined;
         this.removeSessionListener?.();

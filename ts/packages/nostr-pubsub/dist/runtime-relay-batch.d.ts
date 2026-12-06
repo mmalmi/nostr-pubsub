@@ -1,0 +1,28 @@
+import type { RelayConnection } from './relay-connection.js';
+import { type CompiledNostrFilter } from './filter.js';
+import { RuntimeInterests } from './runtime-interests.js';
+import { type NostrFilter } from './types.js';
+import type { NostrRuntimeOptions } from './runtime-types.js';
+export interface BatchFilterEntry {
+    readonly filters: NostrFilter[];
+    readonly closed: boolean;
+}
+export interface BatchPlan<TEntry extends BatchFilterEntry> {
+    readonly original: NostrFilter[];
+    readonly keys: string[];
+    readonly compiled: CompiledNostrFilter[];
+    readonly owners: TEntry[][];
+    readonly batchIndex?: RuntimeInterests<number>;
+    readonly allIndices: number[];
+}
+export declare function uniqueFilters<TEntry extends BatchFilterEntry>(entries: readonly TEntry[]): NostrFilter[];
+export declare function buildBatchPlan<TEntry extends BatchFilterEntry>(entries: readonly TEntry[]): BatchPlan<TEntry>;
+export declare function sameStringArray(a: readonly string[], b: readonly string[]): boolean;
+export declare function filterKey(filter: NostrFilter): string;
+export declare function jsonBytes(value: unknown): number;
+export declare function positive(value: number | undefined, fallback: number): number;
+export declare function normalizeRelays(urls: readonly string[]): string[];
+export declare function errorText(error: unknown): string;
+export declare function asError(error: unknown): Error;
+export declare function boundedPromise<T>(promise: Promise<T>, timeout: number): Promise<T>;
+export declare function authenticateRelay(relay: RelayConnection, url: string, signAuthEvent: NonNullable<NostrRuntimeOptions['signAuthEvent']>, timeoutMs: number): Promise<void>;

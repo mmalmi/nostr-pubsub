@@ -59,3 +59,10 @@ export interface RelaySubscription {
 }
 /** Detach callbacks and close a WebSocket without letting Node `ws` emit uncaught pre-open errors. */
 export declare function closeSocketSilently(ws: WebSocket | undefined): void;
+export declare function createAuthTemplate(relayUrl: string, challenge: string): RelayAuthEventTemplate;
+export declare function abortErrorFromSignal(signal: AbortSignal): Error;
+/** Isolate one caller's timeout and AbortSignal around a shared handshake promise. */
+export declare function awaitSharedConnect(url: string, handshake: Promise<void>, options: {
+    timeoutMs?: number;
+    abort?: AbortSignal;
+}, onRelease: (callerError?: Error) => void): Promise<void>;

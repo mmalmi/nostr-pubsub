@@ -12,6 +12,7 @@ resolver = "2"
 [workspace.package]
 version = "0.1.14"
 edition = "2024"
+rust-version = "1.91"
 license = "MIT"
 authors = ["Nostr Pubsub contributors"]
 repository = "https://github.com/mmalmi/nostr-pubsub"
@@ -24,7 +25,7 @@ nvpn-fips-tcp-endpoint = { version = "=0.2.68" }
 nostr = "0.44.3"
 nostr-sdk = "0.44.1"
 nostr-pubsub = { version = "0.1.26", path = "crates/nostr-pubsub" }
-nostr-pubsub-reconcile = { version = "0.1.4", path = "crates/nostr-pubsub-reconcile" }
+nostr-pubsub-reconcile = { version = "0.1.5", path = "crates/nostr-pubsub-reconcile" }
 nostr-pubsub-social-graph = { version = "0.3.5", path = "crates/nostr-pubsub-social-graph" }
 nostr-social-graph = "0.2.4"
 nostr-social-memory = "0.2.1"

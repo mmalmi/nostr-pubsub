@@ -1,9 +1,8 @@
 import { compileNostrFilter, matchCompiledFilters } from './filter.js';
 import { extractRawEventHeader } from './raw-event-filter.js';
-import { closeSocketSilently, MAX_RELAY_RATE_LIMIT_MS, normalizeRelayUrlKey, parseRelayRateLimit, RelayRateLimitError, } from './relay-wire.js';
+import { abortErrorFromSignal, awaitSharedConnect, closeSocketSilently, createAuthTemplate, MAX_RELAY_RATE_LIMIT_MS, normalizeRelayUrlKey, parseRelayRateLimit, RelayRateLimitError, } from './relay-wire.js';
 import { verifyEvent as defaultVerifyEvent } from './verify.js';
 export { MAX_RELAY_RATE_LIMIT_MS, normalizeRelayUrlKey, parseRelayRateLimit, RelayRateLimitError, };
-const CLIENT_AUTH_KIND = 22242;
 /** Fast, zero-slice single-relay WebSocket client with native rate-limit, AUTH, and NIP-77 hooks. */
 export class RelayConnection {
     url;
@@ -18,9 +17,11 @@ export class RelayConnection {
     openSubs = new Map();
     pendingOk = new Map();
     ws;
-    connectPromise;
-    failPendingConnect;
+    handshakePromise;
+    abortHandshake;
+    connectWaiters = 0;
     authPromise;
+    authChallenge;
     isConnected = false;
     subSerial = 0;
     constructor(url, options = {}) {
@@ -36,55 +37,52 @@ export class RelayConnection {
     get connected() {
         return this.isConnected;
     }
+    get connecting() {
+        return this.handshakePromise !== undefined;
+    }
+    get isIdle() {
+        return this.openSubs.size === 0 && this.pendingOk.size === 0;
+    }
     hasSubscription(id) {
         return this.openSubs.has(id);
     }
     connect(options = {}) {
         if (this.isConnected)
             return Promise.resolve();
-        if (this.connectPromise)
-            return this.connectPromise;
-        const timeoutMs = options.timeoutMs;
-        const abortSignal = options.abort;
-        const promise = new Promise((resolve, reject) => {
-            if (abortSignal?.aborted) {
-                reject(abortSignal.reason instanceof Error ? abortSignal.reason : new Error('connection aborted'));
-                return;
+        if (options.abort?.aborted) {
+            return Promise.reject(abortErrorFromSignal(options.abort));
+        }
+        const handshake = this.ensureHandshake();
+        this.connectWaiters += 1;
+        return awaitSharedConnect(this.url, handshake, options, (callerError) => {
+            this.connectWaiters = Math.max(0, this.connectWaiters - 1);
+            if (callerError && this.connectWaiters === 0) {
+                this.abortHandshake?.(callerError);
             }
+        });
+    }
+    ensureHandshake() {
+        if (this.handshakePromise)
+            return this.handshakePromise;
+        const promise = new Promise((resolve, reject) => {
             if (!this.WebSocketCtor) {
                 reject(new Error('WebSocket implementation is unavailable'));
                 return;
             }
             let settled = false;
-            let timer;
             let ws;
-            const clearConnectHooks = () => {
-                if (timer !== undefined) {
-                    clearTimeout(timer);
-                    timer = undefined;
-                }
-                abortSignal?.removeEventListener('abort', onAbort);
-            };
             const failConnect = (error) => {
                 if (settled)
                     return;
                 settled = true;
-                clearConnectHooks();
-                this.connectPromise = undefined;
-                this.failPendingConnect = undefined;
+                this.handshakePromise = undefined;
+                this.abortHandshake = undefined;
                 this.isConnected = false;
                 this.ws = undefined;
                 closeSocketSilently(ws);
                 reject(error);
             };
-            this.failPendingConnect = failConnect;
-            const onAbort = () => {
-                failConnect(abortSignal?.reason instanceof Error ? abortSignal.reason : new Error('connection aborted'));
-            };
-            abortSignal?.addEventListener('abort', onAbort, { once: true });
-            if (timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0) {
-                timer = setTimeout(() => failConnect(new Error(`connection to ${this.url} timed out`)), timeoutMs);
-            }
+            this.abortHandshake = failConnect;
             try {
                 ws = new this.WebSocketCtor(this.url);
             }
@@ -95,17 +93,13 @@ export class RelayConnection {
             this.ws = ws;
             ws.onopen = () => {
                 if (settled) {
-                    try {
-                        ws.close();
-                    }
-                    catch { /* ignore */ }
+                    closeSocketSilently(ws);
                     return;
                 }
                 settled = true;
-                clearConnectHooks();
-                this.failPendingConnect = undefined;
+                this.abortHandshake = undefined;
                 this.isConnected = true;
-                this.connectPromise = undefined;
+                this.handshakePromise = undefined;
                 resolve();
             };
             ws.onmessage = (event) => {
@@ -126,7 +120,9 @@ export class RelayConnection {
                 this.handleDisconnect('connection closed by relay');
             };
         });
-        this.connectPromise = promise;
+        // Prevent unhandled rejections if every caller already timed out or aborted.
+        void promise.catch(() => { });
+        this.handshakePromise = promise;
         return promise;
     }
     send(raw) {
@@ -156,7 +152,7 @@ export class RelayConnection {
         const compiledFilters = filtersForMatch && filtersForMatch.length > 0
             ? filtersForMatch.map((filter) => compileNostrFilter(filter))
             : undefined;
-        const sendClose = options.sendClose ?? true;
+        const sendClose = options.sendClose ?? (options.wireFilters !== undefined);
         const internal = {
             id,
             compiledFilters,
@@ -205,12 +201,12 @@ export class RelayConnection {
         return this.sendAndAwaitOk(event.id, JSON.stringify(['EVENT', event]), timeoutMs);
     }
     async auth(signAuthEvent, timeoutMs = this.publishTimeout) {
-        if (this.authPromise)
-            return this.authPromise;
         const challenge = this.challenge;
         if (typeof challenge !== 'string' || !challenge) {
             throw new Error('Relay sent an invalid AUTH challenge');
         }
+        if (this.authPromise && this.authChallenge === challenge)
+            return this.authPromise;
         let timer;
         const deadline = new Promise((_resolve, reject) => {
             timer = setTimeout(() => reject(new Error('auth timed out')), timeoutMs);
@@ -218,15 +214,7 @@ export class RelayConnection {
         void deadline.catch(() => { });
         const attempt = (async () => {
             const signed = await Promise.race([
-                Promise.resolve(signAuthEvent({
-                    kind: CLIENT_AUTH_KIND,
-                    created_at: Math.floor(Date.now() / 1000),
-                    tags: [
-                        ['relay', this.url],
-                        ['challenge', challenge],
-                    ],
-                    content: '',
-                })),
+                Promise.resolve(signAuthEvent(createAuthTemplate(this.url, challenge))),
                 deadline,
             ]);
             return Promise.race([
@@ -235,12 +223,15 @@ export class RelayConnection {
             ]);
         })();
         this.authPromise = attempt;
+        this.authChallenge = challenge;
         try {
             return await attempt;
         }
         catch (error) {
-            if (this.authPromise === attempt)
+            if (this.authPromise === attempt) {
                 this.authPromise = undefined;
+                this.authChallenge = undefined;
+            }
             throw error;
         }
         finally {
@@ -289,15 +280,19 @@ export class RelayConnection {
             this.openSubs.delete(sub.id);
         if (sendWireClose)
             this.trySend(JSON.stringify(['CLOSE', sub.id]));
-        sub.onclose?.(reason, rateLimit);
+        try {
+            sub.onclose?.(reason, rateLimit);
+        }
+        catch { /* isolate subscriber errors */ }
     }
     handleDisconnect(reason) {
         const wasConnected = this.isConnected;
-        const failConnect = this.failPendingConnect;
-        this.failPendingConnect = undefined;
+        const failConnect = this.abortHandshake;
+        this.abortHandshake = undefined;
         this.isConnected = false;
-        this.connectPromise = undefined;
+        this.handshakePromise = undefined;
         this.authPromise = undefined;
+        this.authChallenge = undefined;
         this.challenge = undefined;
         this.ws = undefined;
         failConnect?.(new Error(reason));
@@ -311,11 +306,18 @@ export class RelayConnection {
         for (const sub of subs) {
             if (!sub.closed) {
                 sub.closed = true;
-                sub.onclose?.(reason);
+                try {
+                    sub.onclose?.(reason);
+                }
+                catch { /* isolate subscriber errors during disconnect */ }
             }
         }
-        if (wasConnected)
-            this.onclose?.();
+        if (wasConnected) {
+            try {
+                this.onclose?.();
+            }
+            catch { /* isolate connection close hook */ }
+        }
     }
     handleMessage(raw) {
         if (this.shouldProcessMessage && !this.shouldProcessMessage(raw))
@@ -327,10 +329,10 @@ export class RelayConnection {
             const sub = this.openSubs.get(header.subId);
             if (!sub || sub.closed)
                 return;
-            const alreadyHave = sub.alreadyHaveEvent?.(header.id);
-            sub.receivedEvent?.(this, header.id);
-            if (alreadyHave)
+            if (sub.alreadyHaveEvent?.(header.id)) {
+                sub.receivedEvent?.(this, header.id);
                 return;
+            }
             if (sub.shouldProcessRaw && !sub.shouldProcessRaw(header, raw))
                 return;
             let frame;
@@ -366,11 +368,9 @@ export class RelayConnection {
                 const eventId = rawEvent && typeof rawEvent === 'object' && typeof rawEvent.id === 'string'
                     ? rawEvent.id
                     : undefined;
-                if (eventId !== undefined) {
-                    const alreadyHave = sub.alreadyHaveEvent?.(eventId);
+                if (eventId !== undefined && sub.alreadyHaveEvent?.(eventId)) {
                     sub.receivedEvent?.(this, eventId);
-                    if (alreadyHave)
-                        return;
+                    return;
                 }
                 this.deliverEvent(sub, rawEvent);
                 return;
@@ -419,17 +419,30 @@ export class RelayConnection {
             case 'AUTH': {
                 const challenge = frame[1];
                 if (typeof challenge === 'string' && challenge.length > 0) {
+                    if (challenge !== this.challenge) {
+                        this.authPromise = undefined;
+                        this.authChallenge = undefined;
+                    }
                     this.challenge = challenge;
-                    this.onauth?.(challenge);
+                    try {
+                        this.onauth?.(challenge);
+                    }
+                    catch { /* isolate auth hook errors */ }
                 }
                 else {
                     this.challenge = undefined;
+                    this.authPromise = undefined;
+                    this.authChallenge = undefined;
                 }
                 return;
             }
             case 'NOTICE': {
-                if (typeof frame[1] === 'string')
-                    this.onnotice?.(frame[1]);
+                if (typeof frame[1] === 'string') {
+                    try {
+                        this.onnotice?.(frame[1]);
+                    }
+                    catch { /* isolate notice hook errors */ }
+                }
                 return;
             }
             default: {
@@ -456,6 +469,7 @@ export class RelayConnection {
         }
         if (!valid)
             return;
+        sub.receivedEvent?.(this, event.id);
         if (sub.compiledFilters && !matchCompiledFilters(sub.compiledFilters, event))
             return;
         sub.onevent?.(event);

@@ -112,7 +112,9 @@ describe('optional runtime NIP-77 over the existing relay socket', () => {
     const received: NostrEvent[] = [];
     client.subscribe([{ kinds: [1] }], { onEvent: value => received.push(value) });
     await until(() => relay.frames.filter(frame => frame[0] === 'REQ').length === 2);
-    await until(() => relay.frames.filter(frame => frame[0] === 'CLOSE').length >= 2);
+    await until(() => relay.frames.some(frame => frame[0] === 'NEG-CLOSE') && relay.frames.some(frame => frame[0] === 'CLOSE'));
+    const negIds = new Set(relay.frames.filter(frame => frame[0] === 'NEG-OPEN').map(frame => frame[1]));
+    expect(relay.frames.filter(frame => frame[0] === 'CLOSE' && negIds.has(frame[1]))).toEqual([]);
     expect(received).toEqual([]);
     expect(await store.query([{ kinds: [1] }])).toEqual([]);
     expect(await store.query([{ kinds: [5] }])).toHaveLength(1);
