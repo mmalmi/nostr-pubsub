@@ -1,6 +1,7 @@
 import { publicationRelays } from './relay-lists.js';
 import { withPublishRateLimit } from './relay-rate-limit.js';
-import { SimplePool } from 'nostr-tools/pool';
+import type { RelayConnection } from './relay-connection.js';
+import { RelayPool, type SubCloser } from './relay-pool.js';
 import {
   verifyNostrEvent,
   type NostrEvent,
@@ -24,18 +25,49 @@ export {
   type SimplePoolNostrRelayVerificationBoundary,
 };
 
-type RelayPool = Pick<SimplePool, 'publish' | 'subscribeMany'> & Partial<Pick<SimplePool, 'ensureRelay' | 'allowConnectingToRelay' | 'onRelayConnectionFailure' | 'onRelayConnectionSuccess' | 'trackRelays' | 'seenOn' | 'maxWaitForConnection'>>;
-type RelayPoolSubscription = ReturnType<RelayPool['subscribeMany']>;
+interface ExternalRelayLike {
+  openSubs: { has(id: string): boolean };
+  ongoingOperations: number;
+  idleSince?: number;
+  publishTimeout: number;
+  publish(event: NostrEvent): Promise<string>;
+  send(data: string): Promise<void>;
+  prepareSubscription(filters: NostrFilter[], params: {
+    onevent?(event: NostrEvent): void;
+    oneose?(): void;
+    onclose?(reason: string): void;
+    receivedEvent?(relay: unknown, id: string): void;
+  }): { id: string; close(reason?: string): void };
+}
+
+type RelayPoolLike = {
+  publish(relays: string[], event: NostrEvent, params?: { maxWait?: number }): Promise<string>[];
+  subscribeMany(relays: string[], filter: NostrFilter, params: {
+    maxWait?: number;
+    onevent?(event: NostrEvent): void;
+    oneose?(): void;
+    onclose?(reasons: string[]): void;
+  }): SubCloser;
+  ensureRelay?(url: string, params?: { connectionTimeout?: number }): Promise<RelayConnection | ExternalRelayLike>;
+  allowConnectingToRelay?(url: string, operation: ['read', NostrFilter[]] | ['write', NostrEvent]): boolean;
+  onRelayConnectionFailure?(url: string): void;
+  onRelayConnectionSuccess?(url: string): void;
+  trackRelays?: boolean;
+  seenOn?: Map<string, Set<unknown>>;
+  maxWaitForConnection?: number;
+};
+
+type RelayPoolSubscription = SubCloser;
 
 export interface SimplePoolNostrRelayTransportOptions {
   /** Read the application's configured relay URLs when each operation starts. */
   getRelays(): readonly string[];
   /** Opt in to including the active account's advertised write relays on its own publications. */
   getOwnRelayList?(): NostrEvent | undefined;
-  /** Supply a shared pool when the application already owns one. */
-  pool?: RelayPool;
+  /** Supply a shared pool (`RelayPool` or `nostr-tools` `SimplePool`) when the application already owns one. */
+  pool?: RelayPoolLike;
   /**
-   * Opaque proof paired with `new SimplePool({ verifyEvent: boundary.verifyEvent })`.
+   * Opaque proof paired with `new RelayPool({ verifyEvent: boundary.verifyEvent })` (or `SimplePool`).
    * This prevents the adapter from repeating the pool's signature verification.
    */
   verificationBoundary?: SimplePoolNostrRelayVerificationBoundary;
@@ -45,11 +77,11 @@ export interface SimplePoolNostrRelayTransportOptions {
   publishTimeoutMs?: number;
 }
 
-/** Browser/WebSocket Nostr relay carrier backed by nostr-tools SimplePool. */
+/** Browser/WebSocket Nostr relay carrier backed by native RelayPool (or an injected SimplePool). */
 export class SimplePoolNostrRelayTransport implements NostrRelayTransport {
   private readonly getRelays: () => readonly string[];
   private readonly getOwnRelayList?: SimplePoolNostrRelayTransportOptions['getOwnRelayList'];
-  private readonly pool: RelayPool;
+  private readonly pool: RelayPoolLike;
   private readonly verificationBoundary?: SimplePoolNostrRelayVerificationBoundary;
   private readonly queryQuietWindowMs: number;
   private readonly publishTimeoutMs: number;
@@ -66,7 +98,7 @@ export class SimplePoolNostrRelayTransport implements NostrRelayTransport {
     }
     this.getRelays = options.getRelays;
     this.getOwnRelayList = options.getOwnRelayList;
-    this.pool = options.pool ?? new SimplePool();
+    this.pool = options.pool ?? new RelayPool();
     this.verificationBoundary = options.verificationBoundary;
     this.queryQuietWindowMs = positiveMilliseconds(options.queryQuietWindowMs, 600);
     this.publishTimeoutMs = positiveMilliseconds(options.publishTimeoutMs, 4_500);
@@ -183,13 +215,26 @@ export class SimplePoolNostrRelayTransport implements NostrRelayTransport {
       });
       this.pool.onRelayConnectionSuccess?.(url);
       if (done) return;
+      const recordSeenOn = this.pool.trackRelays ? (source: unknown, id: string) => {
+        const seen = this.pool.seenOn;
+        if (seen && !seen.has(id)) seen.set(id, new Set());
+        seen?.get(id)?.add(source);
+      } : undefined;
+      if ('openSubscription' in relay) {
+        const subscription = relay.openSubscription({
+          wireFilters: [filter],
+          matchFilters: [filter],
+          onevent: onEvent,
+          oneose: () => end(true, []),
+          onclose: reason => end(false, [reason]),
+          receivedEvent: recordSeenOn,
+        });
+        close = reason => { if (!subscription.closed) subscription.close(reason); };
+        return;
+      }
       const subscription = relay.prepareSubscription([filter], {
         onevent: onEvent, oneose: () => end(true, []), onclose: reason => end(false, [reason]),
-        receivedEvent: this.pool.trackRelays ? (source, id) => {
-          const seen = this.pool.seenOn;
-          if (seen && !seen.has(id)) seen.set(id, new Set());
-          seen?.get(id)?.add(source);
-        } : undefined,
+        receivedEvent: recordSeenOn,
       });
       relay.ongoingOperations++;
       relay.idleSince = undefined;

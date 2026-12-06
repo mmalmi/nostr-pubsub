@@ -1,11 +1,19 @@
 {
   "name": "nostr-pubsub",
-  "version": "0.5.49",
+  "version": "0.5.50",
   "description": "Browser-ready Nostr event and source routing primitives",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "exports": {
+    "./filter": {
+      "types": "./dist/filter.d.ts",
+      "import": "./dist/filter.js"
+    },
+    "./pool": {
+      "types": "./dist/pool.d.ts",
+      "import": "./dist/pool.js"
+    },
     "./private-relays": {
       "types": "./dist/private-relays.d.ts",
       "import": "./dist/private-relays.js"

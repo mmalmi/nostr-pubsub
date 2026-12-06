@@ -14,7 +14,7 @@ export declare class FeedWindow {
     constructor(filter: NostrFilter, limit: number);
     remember(event: Event): void;
     accepts(event: Event): boolean;
-    get(id: string): import("nostr-tools").VerifiedEvent | undefined;
+    get(id: string): import("nostr-tools/core").VerifiedEvent | undefined;
     snapshot(): Event[];
 }
 /** Provider initiates so only its verified, missing events are offered through ordinary INV/WANT. */

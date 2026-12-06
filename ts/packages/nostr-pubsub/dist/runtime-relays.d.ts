@@ -1,4 +1,4 @@
-import type { SubCloser } from 'nostr-tools/abstract-pool';
+import { type SubCloser } from './relay-pool.js';
 import { type NostrEvent, type NostrEventVerifier, type NostrFilter, type NostrVerifiedEvent } from './types.js';
 import type { NostrRuntimeOptions, RuntimeBeforeParse, RuntimeBeforeVerify, RuntimeQueryResult, RuntimeRelayStats, RuntimeTransientQueryOptions } from './runtime-types.js';
 type Scope = {
@@ -46,7 +46,6 @@ export declare class RuntimeRelays {
     private readonly pool;
     private readonly verifier;
     private readonly reconciliation?;
-    private readonly rawGates;
     private relays;
     private readonly batches;
     private readonly transientQueries;

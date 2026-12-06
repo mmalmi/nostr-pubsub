@@ -203,7 +203,7 @@ export interface NostrRuntimeOptions {
     /** Default pre-verification filter for incoming subscription/query events. */
     beforeVerify?: RuntimeBeforeVerify;
     verifyEvent?: NostrEventVerifier;
-    signAuthEvent?: (relay: string, event: import('nostr-tools').EventTemplate) => Promise<NostrEvent>;
+    signAuthEvent?: (relay: string, event: import('nostr-tools/pure').EventTemplate) => Promise<NostrEvent>;
     batchWindowMs?: number;
     /** Maximum OR filters per relay REQ (default 20); raise only for relays that accept larger batches. */
     maxFiltersPerBatch?: number;

@@ -16,11 +16,11 @@ export declare class FipsFeedSubscriptions {
     private readonly drain;
     readonly wants: FipsPubsubInvWantState;
     private readonly sync;
-    readonly sent: WeakSet<import("nostr-tools").VerifiedEvent>;
+    readonly sent: WeakSet<import("nostr-tools/core").VerifiedEvent>;
     private readonly published;
     private readonly remote;
     constructor(local: Map<string, FipsPubsubLocalSubscription>, limits: FipsNostrPubsubClientLimits, canExport: (e: Event) => boolean, send: (peer: string, message: FipsPubsubWireMessage) => void, drain: () => Promise<void>);
-    publication(event: Event): import("nostr-tools").VerifiedEvent | undefined;
+    publication(event: Event): import("nostr-tools/core").VerifiedEvent | undefined;
     lookup(peer: string, wireId: string): FipsPubsubLocalSubscription | undefined;
     validIds(peer: string, ids: string[], eventId: string): string[];
     deliver(peer: string, event: Event, offeredIds: readonly string[], onError: (e: unknown, id: string) => void): boolean;
@@ -36,7 +36,7 @@ export declare class FipsFeedSubscriptions {
     } | undefined;
     answer(peer: string, eventId: string): {
         subscriptionId: string;
-        event: import("nostr-tools").VerifiedEvent;
+        event: import("nostr-tools/core").VerifiedEvent;
     } | undefined;
     retireRemote(peer: string, id: string): void;
     retireLocal(window: FeedWindow): void;

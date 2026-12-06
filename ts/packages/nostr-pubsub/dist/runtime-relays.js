@@ -1,7 +1,7 @@
-import { RateLimitAwarePool, withPublishRateLimit } from './relay-rate-limit.js';
+import { RelayPool } from './relay-pool.js';
 import { verifyEvent } from './verify.js';
 import { compileNostrFilter, matchCompiledFilter, matchCompiledFilterHeader } from './filter.js';
-import { extractRawEventHeader, isRawEventShape, predicateChecker, resolvePredicate } from './raw-event-filter.js';
+import { isRawEventShape, predicateChecker, resolvePredicate } from './raw-event-filter.js';
 import { RuntimeInterests } from './runtime-interests.js';
 import { verifyNostrEvent, validateQueryOptions } from './types.js';
 import { RuntimeReconciliation } from './runtime-reconciliation.js';
@@ -16,7 +16,6 @@ export class RuntimeRelays {
     pool;
     verifier;
     reconciliation;
-    rawGates = new Map();
     relays;
     batches = new Set();
     transientQueries = new Set();
@@ -35,25 +34,11 @@ export class RuntimeRelays {
         this.relays = normalizeRelays(options.relays ?? []);
         this.maxFilters = positive(options.maxFiltersPerBatch, 20);
         this.maxBytes = positive(options.maxFilterBytesPerBatch, 32768);
-        this.pool = new RateLimitAwarePool({
+        this.pool = new RelayPool({
             maxWaitForConnection: options.historyTimeoutMs ?? 3000,
             websocketImplementation: options.websocketImplementation,
             // Defer cryptographic verification until after compiled filter & pre-verify checks.
             verifyEvent: isRawEventShape,
-            // Pre-parse raw WebSocket EVENT frames against compiled filter headers and beforeParse.
-            shouldProcessMessage: (data) => {
-                if (!this.rawGates.size)
-                    return true;
-                const header = extractRawEventHeader(data);
-                if (!header)
-                    return true;
-                const gate = this.rawGates.get(header.subId);
-                return gate ? gate(header, data) : true;
-            },
-            // Own reconnect so replay overlaps the last timestamp instead of skipping its second.
-            enableReconnect: false,
-            // Authenticate explicitly below. nostr-tools' fire-and-forget automatic
-            // AUTH can reject without a handler when a short-lived scope closes.
         });
     }
     urls() { return this.relays; }
@@ -164,16 +149,14 @@ export class RuntimeRelays {
     async publishOne(url, event) {
         const timeout = this.options.publishTimeoutMs ?? 5000;
         const relay = await this.pool.ensureRelay(url, { connectionTimeout: timeout });
-        relay.publishTimeout = timeout;
-        const publish = () => withPublishRateLimit(this.pool, url, event.id, () => relay.publish(event));
         try {
-            await publish();
+            await relay.publish(event, timeout);
         }
         catch (error) {
             if (!errorText(error).startsWith('auth-required:') || !this.options.signAuthEvent)
                 throw error;
             await authenticateRelay(relay, url, this.options.signAuthEvent, timeout);
-            await publish();
+            await relay.publish(event, timeout);
         }
     }
     close() {
@@ -185,7 +168,6 @@ export class RuntimeRelays {
         this.pending = [];
         for (const batch of [...this.batches])
             this.closeBatch(batch);
-        this.rawGates.clear();
         this.reconciliation?.close();
         this.pool.destroy();
     }
@@ -300,9 +282,8 @@ export class RuntimeRelays {
                     this.hooks.onFiltered?.();
                 return false;
             };
-            // prepareSubscription is public. Pass [{}] so nostr-tools skips its O(n)/O(t*v)
-            // matchFilters while our compiled, indexed matcher owns exact NIP-01 filtering,
-            // and send the real REQ filters directly on the wire.
+            // Open the subscription directly on RelayConnection: rawGate filters frames before
+            // JSON.parse and deliver owns compiled, indexed NIP-01 matching + verification.
             const deliver = (raw) => {
                 if (!current())
                     return;
@@ -363,9 +344,11 @@ export class RuntimeRelays {
                     if (!targets[i].closed)
                         targets[i].event(event, url);
             };
-            this.rawGates.set(subId, rawGate);
-            const subscription = relay.prepareSubscription([{}], {
+            const subscription = relay.openSubscription({
                 id: subId,
+                wireFilters: filters,
+                skipFilterMatching: true,
+                shouldProcessRaw: rawGate,
                 onevent: deliver,
                 oneose: () => {
                     if (!current())
@@ -378,7 +361,6 @@ export class RuntimeRelays {
                             entry.state(url, true);
                 },
                 onclose: (reason) => {
-                    this.rawGates.delete(subId);
                     if (!current())
                         return;
                     if (!transient && reason.startsWith('auth-required:') && this.options.signAuthEvent && !link.authenticating) {
@@ -395,14 +377,10 @@ export class RuntimeRelays {
                         this.retry(batch, url, link, reason);
                 },
             });
-            relay.ongoingOperations++;
-            relay.idleSince = undefined;
             link.close = () => {
-                this.rawGates.delete(subId);
-                if (relay.openSubs.has(subscription.id))
+                if (!subscription.closed)
                     subscription.close('Nostr runtime subscription closed');
             };
-            await relay.send(JSON.stringify(['REQ', subscription.id, ...filters]));
             if (current() && !transient && this.reconciliation) {
                 const reconcilable = uniqueFilters(batch.entries.filter((entry) => !entry.closed && !entry.beforeParse && !entry.beforeVerify));
                 if (reconcilable.length) {
@@ -508,36 +486,7 @@ function normalizeRelays(urls) {
 }
 function errorText(error) { return error instanceof Error ? error.message : String(error); }
 async function authenticateRelay(relay, url, signAuthEvent, timeoutMs) {
-    const internal = relay;
-    if (typeof internal.challenge !== 'string' || !internal.challenge)
-        throw new Error('Relay sent an invalid AUTH challenge');
-    relay.publishTimeout = timeoutMs;
-    let timer;
-    let rejectAttempt;
-    const aborted = new Promise((_resolve, reject) => { rejectAttempt = reject; });
-    try {
-        await Promise.race([
-            relay.auth(async (template) => {
-                try {
-                    return verifyNostrEvent(await signAuthEvent(url, template));
-                }
-                catch (error) {
-                    rejectAttempt(error);
-                    throw error;
-                }
-            }),
-            aborted,
-            new Promise((_resolve, reject) => { timer = setTimeout(() => reject(new Error('auth timed out')), timeoutMs); }),
-        ]);
-    }
-    catch (error) {
-        internal.authPromise = undefined;
-        throw error;
-    }
-    finally {
-        if (timer !== undefined)
-            clearTimeout(timer);
-    }
+    await relay.auth(async (template) => verifyNostrEvent(await signAuthEvent(url, template)), timeoutMs);
 }
 /** Bound duplicate verification work without trusting event IDs or public verified markers. */
 export function boundedVerifier(verify) {

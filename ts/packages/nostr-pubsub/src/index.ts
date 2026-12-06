@@ -207,7 +207,23 @@ export {
   type NostrRelayTransportHandlers,
   type NostrRelayTransportSubscribeOptions,
 } from './relay-event-source.js';
-export { RateLimitAwarePool, RelayRateLimitError, parseRelayRateLimit } from './relay-rate-limit.js';
+export {
+  MAX_RELAY_RATE_LIMIT_MS,
+  normalizeRelayUrlKey,
+  parseRelayRateLimit,
+  RateLimitAwarePool,
+  RelayConnection,
+  RelayPool,
+  RelayRateLimitError,
+  type RateLimitAwarePoolOptions,
+  type RelayAuthEventTemplate,
+  type RelayConnectionOptions,
+  type RelayOpenSubscriptionOptions,
+  type RelayPoolOptions,
+  type RelayPoolSubscribeParams,
+  type RelaySubscription,
+  type SubCloser,
+} from './pool.js';
 export {
   createSimplePoolNostrRelayVerificationBoundary,
   SimplePoolNostrRelayTransport,

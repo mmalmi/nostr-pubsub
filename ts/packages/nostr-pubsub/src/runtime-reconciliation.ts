@@ -1,4 +1,4 @@
-import type { AbstractRelay, Subscription } from 'nostr-tools/abstract-relay';
+import type { RelayConnection, RelaySubscription } from './relay-connection.js';
 import { Reconciliation } from 'nostr-pubsub-reconcile';
 import { compileNostrFilter, matchCompiledFilter } from './filter.js';
 import type { NostrEvent, NostrFilter } from './types.js';
@@ -25,7 +25,7 @@ export class RuntimeReconciliation {
     };
     this.capabilities = new RelayReconciliationCapabilities(options.fetch ?? globalThis.fetch?.bind(globalThis), bound(options.capabilityTimeoutMs, 1000, 1, 10000));
   }
-  start(relay: AbstractRelay, originals: NostrFilter[], deliver: (event: NostrEvent) => void): () => void {
+  start(relay: RelayConnection, originals: NostrFilter[], deliver: (event: NostrEvent) => void): () => void {
     // One exchange per connection, a fixed global capacity, and no retry timers.
     if (this.active.has(relay.url) || this.active.size >= this.limits.concurrent) return () => {};
     const now = Date.now();
@@ -38,20 +38,20 @@ export class RuntimeReconciliation {
       if (this.attempts.has(key)) continue;
       this.attempts.set(key, now + this.limits.cooldown);
       const controller = new AbortController();
-      let control: Subscription | undefined, download: Subscription | undefined, opened = false;
+      let control: RelaySubscription | undefined, download: RelaySubscription | undefined, opened = false;
       const closeControl = (): void => {
         if (!control) return;
         const previous = control; control = undefined;
         previous.onclose = undefined;
-        if (opened && relay.connected) void relay.send(JSON.stringify(['NEG-CLOSE', previous.id])).catch(() => undefined);
-        if (relay.openSubs.has(previous.id)) previous.close();
+        if (opened) relay.trySend(JSON.stringify(['NEG-CLOSE', previous.id]));
+        if (!previous.closed) previous.close();
       };
       const close = (): void => {
         if (controller.signal.aborted) return;
         controller.abort(); clearTimeout(timer);
         this.active.delete(relay.url);
         closeControl();
-        if (download && relay.openSubs.has(download.id)) download.close();
+        if (download && !download.closed) download.close();
       };
       const timer = setTimeout(close, this.limits.timeout);
       this.active.set(relay.url, close);
@@ -76,37 +76,39 @@ export class RuntimeReconciliation {
           closeControl();
           if (!needed.size) { close(); return; }
           const requested = { ...filter, ids: [...needed], limit: needed.size };
-          download = relay.prepareSubscription([{}], {
+          download = relay.openSubscription({
             id: `pubsub-neg-fetch-${++this.serial}`,
+            wireFilters: [requested],
+            skipFilterMatching: true,
             onevent: event => { if (current() && needed.has(event.id) && matchCompiledFilter(compiled, event)) deliver(event); },
             oneose: close, onclose: close,
           });
-          relay.ongoingOperations++; relay.idleSince = undefined;
-          await relay.send(JSON.stringify(['REQ', download.id, requested]));
         };
-        control = relay.prepareSubscription([{ ids: [] }], { id: `pubsub-neg-${++this.serial}`, onclose: close });
-        relay.ongoingOperations++; relay.idleSince = undefined;
-        control.oncustom = (frame) => {
-          if (!current()) return;
-          if (frame[0] === 'NEG-ERR') { close(); return; }
-          // Never queue unbounded asynchronous hash work from an unsolicited burst.
-          if (frame[0] !== 'NEG-MSG' || frame.length !== 3 || busy) { close(); return; }
-          busy = true;
-          void (async () => {
-            const reply = fromHex(frame[2], undefined, this.limits.maxFrameBytes);
-            const step = await engine.reconcile(reply);
+        control = relay.openSubscription({
+          id: `pubsub-neg-${++this.serial}`,
+          onclose: close,
+          oncustom: (frame) => {
             if (!current()) return;
-            for (const id of step.need) {
-              needed.add(toHex(id));
-              if (needed.size > this.limits.maxNeedIds) { close(); return; }
-            }
-            busy = false;
-            if (step.next) await relay.send(JSON.stringify(['NEG-MSG', control!.id, toHex(step.next)]));
-            else await recover();
-          })().catch(close);
-        };
+            if (frame[0] === 'NEG-ERR') { close(); return; }
+            // Never queue unbounded asynchronous hash work from an unsolicited burst.
+            if (frame[0] !== 'NEG-MSG' || frame.length !== 3 || busy) { close(); return; }
+            busy = true;
+            void (async () => {
+              const reply = fromHex(frame[2], undefined, this.limits.maxFrameBytes);
+              const step = await engine.reconcile(reply);
+              if (!current()) return;
+              for (const id of step.need) {
+                needed.add(toHex(id));
+                if (needed.size > this.limits.maxNeedIds) { close(); return; }
+              }
+              busy = false;
+              if (step.next) relay.send(JSON.stringify(['NEG-MSG', control!.id, toHex(step.next)]));
+              else await recover();
+            })().catch(close);
+          },
+        });
         opened = true;
-        await relay.send(JSON.stringify(['NEG-OPEN', control.id, filter, toHex(initial)]));
+        relay.send(JSON.stringify(['NEG-OPEN', control.id, filter, toHex(initial)]));
       };
       void run().catch(close);
       return close;

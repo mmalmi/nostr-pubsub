@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.50
+
+- Replace `nostr-tools` `SimplePool` / `AbstractSimplePool` / `AbstractRelay` with native, zero-slice `RelayConnection` and `RelayPool` (exported via `nostr-pubsub/pool` and root `nostr-pubsub`): single-pass raw `EVENT` header dispatch before `JSON.parse`, native NIP-01 `OK`/`CLOSED` rate-limit extraction without WebSocket subclassing, compiled filter matching, WASM-backed default verification, explicit NIP-42 AUTH with bounded timeouts, and first-class NIP-77 custom frames.
+- Export compiled NIP-01 filter helpers as `nostr-pubsub/filter`.
+- Remove all `nostr-tools/pool`, `nostr-tools/abstract-pool`, `nostr-tools/abstract-relay`, `nostr-tools/utils`, and barrel `nostr-tools` imports from runtime source.
+
 ## 0.5.49
 
 - Add `beforeParse?: (header: RuntimeEventHeader, rawJson?: string) => boolean` on `NostrRuntimeOptions` (instance default) and `RuntimeSubscribeOptions` / `RuntimeQueryOptions` / `RuntimeTransientQueryOptions` (per-subscription override, or `null` to opt out), evaluated directly on top-level event headers (`id`, `pubkey`, `kind`, `created_at`) and raw WebSocket JSON frames **before `JSON.parse`** via a sound zero-allocation scanner (`extractRawEventHeader`), skipping `JSON.parse` as well as cloning and crypto for rejected and out-of-filter relay events.

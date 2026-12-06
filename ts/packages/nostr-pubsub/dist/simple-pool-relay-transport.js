@@ -1,10 +1,10 @@
 import { publicationRelays } from './relay-lists.js';
 import { withPublishRateLimit } from './relay-rate-limit.js';
-import { SimplePool } from 'nostr-tools/pool';
+import { RelayPool } from './relay-pool.js';
 import { verifyNostrEvent, } from './types.js';
 import { createSimplePoolNostrRelayVerificationBoundary, isSimplePoolVerificationBoundary, } from './relay-verification-boundary.js';
 export { createSimplePoolNostrRelayVerificationBoundary, };
-/** Browser/WebSocket Nostr relay carrier backed by nostr-tools SimplePool. */
+/** Browser/WebSocket Nostr relay carrier backed by native RelayPool (or an injected SimplePool). */
 export class SimplePoolNostrRelayTransport {
     getRelays;
     getOwnRelayList;
@@ -22,7 +22,7 @@ export class SimplePoolNostrRelayTransport {
         }
         this.getRelays = options.getRelays;
         this.getOwnRelayList = options.getOwnRelayList;
-        this.pool = options.pool ?? new SimplePool();
+        this.pool = options.pool ?? new RelayPool();
         this.verificationBoundary = options.verificationBoundary;
         this.queryQuietWindowMs = positiveMilliseconds(options.queryQuietWindowMs, 600);
         this.publishTimeoutMs = positiveMilliseconds(options.publishTimeoutMs, 4_500);
@@ -146,14 +146,28 @@ export class SimplePoolNostrRelayTransport {
             this.pool.onRelayConnectionSuccess?.(url);
             if (done)
                 return;
+            const recordSeenOn = this.pool.trackRelays ? (source, id) => {
+                const seen = this.pool.seenOn;
+                if (seen && !seen.has(id))
+                    seen.set(id, new Set());
+                seen?.get(id)?.add(source);
+            } : undefined;
+            if ('openSubscription' in relay) {
+                const subscription = relay.openSubscription({
+                    wireFilters: [filter],
+                    matchFilters: [filter],
+                    onevent: onEvent,
+                    oneose: () => end(true, []),
+                    onclose: reason => end(false, [reason]),
+                    receivedEvent: recordSeenOn,
+                });
+                close = reason => { if (!subscription.closed)
+                    subscription.close(reason); };
+                return;
+            }
             const subscription = relay.prepareSubscription([filter], {
                 onevent: onEvent, oneose: () => end(true, []), onclose: reason => end(false, [reason]),
-                receivedEvent: this.pool.trackRelays ? (source, id) => {
-                    const seen = this.pool.seenOn;
-                    if (seen && !seen.has(id))
-                        seen.set(id, new Set());
-                    seen?.get(id)?.add(source);
-                } : undefined,
+                receivedEvent: recordSeenOn,
             });
             relay.ongoingOperations++;
             relay.idleSince = undefined;

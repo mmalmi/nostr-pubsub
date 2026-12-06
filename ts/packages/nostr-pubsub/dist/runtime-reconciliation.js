@@ -49,9 +49,9 @@ export class RuntimeReconciliation {
                 const previous = control;
                 control = undefined;
                 previous.onclose = undefined;
-                if (opened && relay.connected)
-                    void relay.send(JSON.stringify(['NEG-CLOSE', previous.id])).catch(() => undefined);
-                if (relay.openSubs.has(previous.id))
+                if (opened)
+                    relay.trySend(JSON.stringify(['NEG-CLOSE', previous.id]));
+                if (!previous.closed)
                     previous.close();
             };
             const close = () => {
@@ -61,7 +61,7 @@ export class RuntimeReconciliation {
                 clearTimeout(timer);
                 this.active.delete(relay.url);
                 closeControl();
-                if (download && relay.openSubs.has(download.id))
+                if (download && !download.closed)
                     download.close();
             };
             const timer = setTimeout(close, this.limits.timeout);
@@ -98,53 +98,53 @@ export class RuntimeReconciliation {
                         return;
                     }
                     const requested = { ...filter, ids: [...needed], limit: needed.size };
-                    download = relay.prepareSubscription([{}], {
+                    download = relay.openSubscription({
                         id: `pubsub-neg-fetch-${++this.serial}`,
+                        wireFilters: [requested],
+                        skipFilterMatching: true,
                         onevent: event => { if (current() && needed.has(event.id) && matchCompiledFilter(compiled, event))
                             deliver(event); },
                         oneose: close, onclose: close,
                     });
-                    relay.ongoingOperations++;
-                    relay.idleSince = undefined;
-                    await relay.send(JSON.stringify(['REQ', download.id, requested]));
                 };
-                control = relay.prepareSubscription([{ ids: [] }], { id: `pubsub-neg-${++this.serial}`, onclose: close });
-                relay.ongoingOperations++;
-                relay.idleSince = undefined;
-                control.oncustom = (frame) => {
-                    if (!current())
-                        return;
-                    if (frame[0] === 'NEG-ERR') {
-                        close();
-                        return;
-                    }
-                    // Never queue unbounded asynchronous hash work from an unsolicited burst.
-                    if (frame[0] !== 'NEG-MSG' || frame.length !== 3 || busy) {
-                        close();
-                        return;
-                    }
-                    busy = true;
-                    void (async () => {
-                        const reply = fromHex(frame[2], undefined, this.limits.maxFrameBytes);
-                        const step = await engine.reconcile(reply);
+                control = relay.openSubscription({
+                    id: `pubsub-neg-${++this.serial}`,
+                    onclose: close,
+                    oncustom: (frame) => {
                         if (!current())
                             return;
-                        for (const id of step.need) {
-                            needed.add(toHex(id));
-                            if (needed.size > this.limits.maxNeedIds) {
-                                close();
-                                return;
-                            }
+                        if (frame[0] === 'NEG-ERR') {
+                            close();
+                            return;
                         }
-                        busy = false;
-                        if (step.next)
-                            await relay.send(JSON.stringify(['NEG-MSG', control.id, toHex(step.next)]));
-                        else
-                            await recover();
-                    })().catch(close);
-                };
+                        // Never queue unbounded asynchronous hash work from an unsolicited burst.
+                        if (frame[0] !== 'NEG-MSG' || frame.length !== 3 || busy) {
+                            close();
+                            return;
+                        }
+                        busy = true;
+                        void (async () => {
+                            const reply = fromHex(frame[2], undefined, this.limits.maxFrameBytes);
+                            const step = await engine.reconcile(reply);
+                            if (!current())
+                                return;
+                            for (const id of step.need) {
+                                needed.add(toHex(id));
+                                if (needed.size > this.limits.maxNeedIds) {
+                                    close();
+                                    return;
+                                }
+                            }
+                            busy = false;
+                            if (step.next)
+                                relay.send(JSON.stringify(['NEG-MSG', control.id, toHex(step.next)]));
+                            else
+                                await recover();
+                        })().catch(close);
+                    },
+                });
                 opened = true;
-                await relay.send(JSON.stringify(['NEG-OPEN', control.id, filter, toHex(initial)]));
+                relay.send(JSON.stringify(['NEG-OPEN', control.id, filter, toHex(initial)]));
             };
             void run().catch(close);
             return close;

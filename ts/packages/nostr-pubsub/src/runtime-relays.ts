@@ -1,8 +1,8 @@
-import { RateLimitAwarePool, withPublishRateLimit } from './relay-rate-limit.js';
-import type { SubCloser } from 'nostr-tools/abstract-pool';
+import type { RelayConnection } from './relay-connection.js';
+import { RelayPool, type SubCloser } from './relay-pool.js';
 import { verifyEvent } from './verify.js';
 import { compileNostrFilter, matchCompiledFilter, matchCompiledFilterHeader, type CompiledNostrFilter } from './filter.js';
-import { extractRawEventHeader, isRawEventShape, predicateChecker, resolvePredicate, type RawEventFrameHeader } from './raw-event-filter.js';
+import { isRawEventShape, predicateChecker, resolvePredicate, type RawEventFrameHeader } from './raw-event-filter.js';
 import { RuntimeInterests } from './runtime-interests.js';
 import { verifyNostrEvent, validateQueryOptions, type NostrEvent, type NostrEventVerifier, type NostrFilter, type NostrVerifiedEvent } from './types.js';
 import type { NostrRuntimeOptions, RuntimeBeforeParse, RuntimeBeforeVerify, RuntimeQueryResult, RuntimeRelayStats, RuntimeTransientQueryOptions } from './runtime-types.js';
@@ -20,10 +20,9 @@ const utf8Encoder = new TextEncoder();
 
 /** Batches OR filters without merging their fields, preserving recipient/author intersections. */
 export class RuntimeRelays {
-  private readonly pool: RateLimitAwarePool;
+  private readonly pool: RelayPool;
   private readonly verifier: NostrEventVerifier;
   private readonly reconciliation?: RuntimeReconciliation;
-  private readonly rawGates = new Map<string, (header: RawEventFrameHeader, rawJson: string) => boolean>();
   private relays: string[];
   private readonly batches = new Set<Batch>();
   private readonly transientQueries = new Set<() => void>();
@@ -39,23 +38,11 @@ export class RuntimeRelays {
     this.relays = normalizeRelays(options.relays ?? []);
     this.maxFilters = positive(options.maxFiltersPerBatch, 20);
     this.maxBytes = positive(options.maxFilterBytesPerBatch, 32768);
-    this.pool = new RateLimitAwarePool({
+    this.pool = new RelayPool({
       maxWaitForConnection: options.historyTimeoutMs ?? 3000,
       websocketImplementation: options.websocketImplementation,
       // Defer cryptographic verification until after compiled filter & pre-verify checks.
       verifyEvent: isRawEventShape,
-      // Pre-parse raw WebSocket EVENT frames against compiled filter headers and beforeParse.
-      shouldProcessMessage: (data) => {
-        if (!this.rawGates.size) return true;
-        const header = extractRawEventHeader(data);
-        if (!header) return true;
-        const gate = this.rawGates.get(header.subId);
-        return gate ? gate(header, data) : true;
-      },
-      // Own reconnect so replay overlaps the last timestamp instead of skipping its second.
-      enableReconnect: false,
-      // Authenticate explicitly below. nostr-tools' fire-and-forget automatic
-      // AUTH can reject without a handler when a short-lived scope closes.
     });
   }
   urls(): readonly string[] { return this.relays; }
@@ -149,13 +136,11 @@ export class RuntimeRelays {
   private async publishOne(url: string, event: NostrEvent): Promise<void> {
     const timeout = this.options.publishTimeoutMs ?? 5000;
     const relay = await this.pool.ensureRelay(url, { connectionTimeout: timeout });
-    relay.publishTimeout = timeout;
-    const publish = () => withPublishRateLimit(this.pool, url, event.id, () => relay.publish(event));
-    try { await publish(); }
+    try { await relay.publish(event, timeout); }
     catch (error) {
       if (!errorText(error).startsWith('auth-required:') || !this.options.signAuthEvent) throw error;
       await authenticateRelay(relay, url, this.options.signAuthEvent, timeout);
-      await publish();
+      await relay.publish(event, timeout);
     }
   }
   close(): void {
@@ -164,7 +149,6 @@ export class RuntimeRelays {
     if (this.timer) clearTimeout(this.timer);
     this.pending = [];
     for (const batch of [...this.batches]) this.closeBatch(batch);
-    this.rawGates.clear();
     this.reconciliation?.close();
     this.pool.destroy();
   }
@@ -258,9 +242,8 @@ export class RuntimeRelays {
         if (matchedAnyHeader) this.hooks.onFiltered?.();
         return false;
       };
-      // prepareSubscription is public. Pass [{}] so nostr-tools skips its O(n)/O(t*v)
-      // matchFilters while our compiled, indexed matcher owns exact NIP-01 filtering,
-      // and send the real REQ filters directly on the wire.
+      // Open the subscription directly on RelayConnection: rawGate filters frames before
+      // JSON.parse and deliver owns compiled, indexed NIP-01 matching + verification.
       const deliver = (raw: NostrEvent): void => {
         if (!current()) return;
         const prevRaw = lastRawCheck;
@@ -306,9 +289,11 @@ export class RuntimeRelays {
         }
         for (let i = 0; i < targets.length; i++) if (!targets[i]!.closed) targets[i]!.event(event, url);
       };
-      this.rawGates.set(subId, rawGate);
-      const subscription = relay.prepareSubscription([{}], {
+      const subscription = relay.openSubscription({
         id: subId,
+        wireFilters: filters,
+        skipFilterMatching: true,
+        shouldProcessRaw: rawGate,
         onevent: deliver,
         oneose: () => {
           if (!current()) return;
@@ -316,7 +301,6 @@ export class RuntimeRelays {
           for (const entry of batch.entries) if (!entry.closed) entry.state(url, true);
         },
         onclose: (reason) => {
-          this.rawGates.delete(subId);
           if (!current()) return;
           if (!transient && reason.startsWith('auth-required:') && this.options.signAuthEvent && !link.authenticating) {
             link.authenticating = true;
@@ -328,13 +312,9 @@ export class RuntimeRelays {
           } else this.retry(batch, url, link, reason);
         },
       });
-      relay.ongoingOperations++;
-      relay.idleSince = undefined;
       link.close = () => {
-        this.rawGates.delete(subId);
-        if (relay.openSubs.has(subscription.id)) subscription.close('Nostr runtime subscription closed');
+        if (!subscription.closed) subscription.close('Nostr runtime subscription closed');
       };
-      await relay.send(JSON.stringify(['REQ', subscription.id, ...filters]));
       if (current() && !transient && this.reconciliation) {
         const reconcilable = uniqueFilters(batch.entries.filter((entry) => !entry.closed && !entry.beforeParse && !entry.beforeVerify));
         if (reconcilable.length) {
@@ -419,35 +399,16 @@ function normalizeRelays(urls: readonly string[]): string[] {
 }
 function errorText(error: unknown): string { return error instanceof Error ? error.message : String(error); }
 
-type RelayConnection = Awaited<ReturnType<RateLimitAwarePool['ensureRelay']>>;
-
 async function authenticateRelay(
   relay: RelayConnection,
   url: string,
   signAuthEvent: NonNullable<NostrRuntimeOptions['signAuthEvent']>,
   timeoutMs: number,
 ): Promise<void> {
-  const internal = relay as unknown as { challenge?: unknown; authPromise?: Promise<string> };
-  if (typeof internal.challenge !== 'string' || !internal.challenge) throw new Error('Relay sent an invalid AUTH challenge');
-  relay.publishTimeout = timeoutMs;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let rejectAttempt!: (error: unknown) => void;
-  const aborted = new Promise<never>((_resolve, reject) => { rejectAttempt = reject; });
-  try {
-    await Promise.race([
-      relay.auth(async (template) => {
-        try { return verifyNostrEvent(await signAuthEvent(url, template)); }
-        catch (error) { rejectAttempt(error); throw error; }
-      }),
-      aborted,
-      new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error('auth timed out')), timeoutMs); }),
-    ]);
-  } catch (error) {
-    internal.authPromise = undefined;
-    throw error;
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-  }
+  await relay.auth(
+    async (template) => verifyNostrEvent(await signAuthEvent(url, template)),
+    timeoutMs,
+  );
 }
 
 /** Bound duplicate verification work without trusting event IDs or public verified markers. */
