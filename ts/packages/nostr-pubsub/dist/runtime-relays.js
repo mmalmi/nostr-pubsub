@@ -27,6 +27,7 @@ export class RuntimeRelays {
     serial = 0;
     maxFilters;
     maxBytes;
+    transientIdleMs;
     constructor(options, verifier, hooks = {}) {
         this.options = options;
         this.hooks = hooks;
@@ -36,6 +37,7 @@ export class RuntimeRelays {
         this.relays = normalizeRelays(options.relays ?? []);
         this.maxFilters = positive(options.maxFiltersPerBatch, 20);
         this.maxBytes = positive(options.maxFilterBytesPerBatch, 32768);
+        this.transientIdleMs = Math.max(0, Math.floor(options.transientIdleTimeoutMs ?? 30_000));
         this.pool = new RelayPool({
             maxWaitForConnection: options.historyTimeoutMs ?? 3000,
             websocketImplementation: options.websocketImplementation,
@@ -81,9 +83,7 @@ export class RuntimeRelays {
                 clearTimeout(timer);
                 this.transientQueries.delete(onClose);
                 options.signal?.removeEventListener('abort', onAbort);
-                if (!this.relays.includes(url) && !this.usesRelay(url)) {
-                    this.pool.closeIfIdle(url);
-                }
+                this.scheduleIdleClose(url);
             };
             const finish = (reason, error) => {
                 cleanup();
@@ -138,6 +138,8 @@ export class RuntimeRelays {
         const next = normalizeRelays(urls);
         const removed = this.relays.filter((url) => !next.includes(url));
         this.relays = next;
+        for (const url of next)
+            this.pool.cancelIdleClose(url);
         this.relayBackoff.clear();
         for (const batch of this.batches)
             if (batch.entries[0]?.relays === undefined)
@@ -153,16 +155,21 @@ export class RuntimeRelays {
     }
     async publishOne(url, event) {
         const timeout = this.options.publishTimeoutMs ?? 5000;
-        const relay = await this.pool.ensureRelay(url, { connectionTimeout: timeout });
-        this.relayBackoff.delete(url);
         try {
-            await relay.publish(event, timeout);
+            const relay = await this.pool.ensureRelay(url, { connectionTimeout: timeout });
+            this.relayBackoff.delete(url);
+            try {
+                await relay.publish(event, timeout);
+            }
+            catch (error) {
+                if (!errorText(error).startsWith('auth-required:') || !this.options.signAuthEvent)
+                    throw error;
+                await authenticateRelay(relay, url, this.options.signAuthEvent, timeout);
+                await relay.publish(event, timeout);
+            }
         }
-        catch (error) {
-            if (!errorText(error).startsWith('auth-required:') || !this.options.signAuthEvent)
-                throw error;
-            await authenticateRelay(relay, url, this.options.signAuthEvent, timeout);
-            await relay.publish(event, timeout);
+        finally {
+            this.scheduleIdleClose(url);
         }
     }
     close() {
@@ -179,11 +186,20 @@ export class RuntimeRelays {
         this.pool.destroy();
     }
     usesRelay(url) {
+        for (const entry of this.pending) {
+            if (!entry.closed && (entry.relays === undefined ? this.relays.includes(url) : entry.relays.includes(url)))
+                return true;
+        }
         for (const batch of this.batches) {
             if (!batch.closed && batch.links.has(url))
                 return true;
         }
         return false;
+    }
+    scheduleIdleClose(url) {
+        if (this.stopped || this.relays.includes(url) || this.usesRelay(url))
+            return;
+        this.pool.scheduleIdleClose(url, this.transientIdleMs, () => !this.stopped && !this.relays.includes(url) && !this.usesRelay(url));
     }
     scheduleReopen(batch) {
         // UI unsubscriptions arrive as separate worker tasks. Debounce teardown
@@ -515,9 +531,12 @@ export class RuntimeRelays {
         if (batch.reopenTimer)
             clearTimeout(batch.reopenTimer);
         batch.reopenTimer = undefined;
+        const urls = [...batch.links.keys()];
         for (const link of batch.links.values())
             this.closeLink(link);
         batch.links.clear();
         this.batches.delete(batch);
+        for (const url of urls)
+            this.scheduleIdleClose(url);
     }
 }

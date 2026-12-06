@@ -45,6 +45,7 @@ export class RelayPool {
   onRelayConnectionFailure?: (url: string) => void;
 
   private readonly relays = new Map<string, RelayConnection>();
+  private readonly idleTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly verifyEventFn: (event: NostrEvent) => boolean;
   private readonly publishTimeout: number;
   private readonly maxSeenIds: number;
@@ -73,6 +74,7 @@ export class RelayPool {
     params: { connectionTimeout?: number; abort?: AbortSignal } = {},
   ): Promise<RelayConnection> {
     const normalized = normalizeRelayUrlKey(url);
+    this.cancelIdleClose(normalized);
     let relay = this.relays.get(normalized);
     if (!relay) {
       relay = new RelayConnection(normalized, {
@@ -324,11 +326,37 @@ export class RelayPool {
   closeIfIdle(rawUrl: string): boolean {
     let normalized: string;
     try { normalized = normalizeRelayUrlKey(rawUrl); } catch { return false; }
+    this.cancelIdleClose(normalized);
     const relay = this.relays.get(normalized);
     if (!relay || !relay.isIdle || relay.connecting) return false;
     this.relays.delete(normalized);
     relay.close('idle relay closed');
     return true;
+  }
+
+  cancelIdleClose(rawUrl: string): void {
+    let normalized: string;
+    try { normalized = normalizeRelayUrlKey(rawUrl); } catch { return; }
+    const timer = this.idleTimers.get(normalized);
+    if (!timer) return;
+    clearTimeout(timer);
+    this.idleTimers.delete(normalized);
+  }
+
+  scheduleIdleClose(rawUrl: string, delayMs = 30_000, shouldClose?: () => boolean): void {
+    let normalized: string;
+    try { normalized = normalizeRelayUrlKey(rawUrl); } catch { return; }
+    this.cancelIdleClose(normalized);
+    if (delayMs <= 0) {
+      if (!shouldClose || shouldClose()) this.closeIfIdle(normalized);
+      return;
+    }
+    const timer = setTimeout(() => {
+      this.idleTimers.delete(normalized);
+      if (!shouldClose || shouldClose()) this.closeIfIdle(normalized);
+    }, delayMs);
+    (timer as { unref?: () => void }).unref?.();
+    this.idleTimers.set(normalized, timer);
   }
 
   listConnectionStatus(): Map<string, boolean> {
@@ -343,6 +371,7 @@ export class RelayPool {
     for (const rawUrl of relays) {
       let normalized: string;
       try { normalized = normalizeRelayUrlKey(rawUrl); } catch { continue; }
+      this.cancelIdleClose(normalized);
       const relay = this.relays.get(normalized);
       if (relay) {
         this.relays.delete(normalized);
@@ -352,6 +381,8 @@ export class RelayPool {
   }
 
   destroy(): void {
+    for (const timer of this.idleTimers.values()) clearTimeout(timer);
+    this.idleTimers.clear();
     const all = [...this.relays.values()];
     this.relays.clear();
     this.seenOn.clear();

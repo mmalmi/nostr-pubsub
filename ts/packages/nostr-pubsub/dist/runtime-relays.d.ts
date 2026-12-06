@@ -64,6 +64,7 @@ export declare class RuntimeRelays {
     private serial;
     private readonly maxFilters;
     private readonly maxBytes;
+    private readonly transientIdleMs;
     constructor(options: NostrRuntimeOptions, verifier?: NostrEventVerifier, hooks?: Hooks);
     urls(): readonly string[];
     stats(): RuntimeRelayStats[];
@@ -79,6 +80,7 @@ export declare class RuntimeRelays {
     private publishOne;
     close(): void;
     private usesRelay;
+    private scheduleIdleClose;
     private scheduleReopen;
     private flush;
     private startBatch;

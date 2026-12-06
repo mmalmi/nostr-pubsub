@@ -9,6 +9,7 @@ export class RelayPool {
     onRelayConnectionSuccess;
     onRelayConnectionFailure;
     relays = new Map();
+    idleTimers = new Map();
     verifyEventFn;
     publishTimeout;
     maxSeenIds;
@@ -32,6 +33,7 @@ export class RelayPool {
     }
     async ensureRelay(url, params = {}) {
         const normalized = normalizeRelayUrlKey(url);
+        this.cancelIdleClose(normalized);
         let relay = this.relays.get(normalized);
         if (!relay) {
             relay = new RelayConnection(normalized, {
@@ -274,12 +276,49 @@ export class RelayPool {
         catch {
             return false;
         }
+        this.cancelIdleClose(normalized);
         const relay = this.relays.get(normalized);
         if (!relay || !relay.isIdle || relay.connecting)
             return false;
         this.relays.delete(normalized);
         relay.close('idle relay closed');
         return true;
+    }
+    cancelIdleClose(rawUrl) {
+        let normalized;
+        try {
+            normalized = normalizeRelayUrlKey(rawUrl);
+        }
+        catch {
+            return;
+        }
+        const timer = this.idleTimers.get(normalized);
+        if (!timer)
+            return;
+        clearTimeout(timer);
+        this.idleTimers.delete(normalized);
+    }
+    scheduleIdleClose(rawUrl, delayMs = 30_000, shouldClose) {
+        let normalized;
+        try {
+            normalized = normalizeRelayUrlKey(rawUrl);
+        }
+        catch {
+            return;
+        }
+        this.cancelIdleClose(normalized);
+        if (delayMs <= 0) {
+            if (!shouldClose || shouldClose())
+                this.closeIfIdle(normalized);
+            return;
+        }
+        const timer = setTimeout(() => {
+            this.idleTimers.delete(normalized);
+            if (!shouldClose || shouldClose())
+                this.closeIfIdle(normalized);
+        }, delayMs);
+        timer.unref?.();
+        this.idleTimers.set(normalized, timer);
     }
     listConnectionStatus() {
         const statuses = new Map();
@@ -297,6 +336,7 @@ export class RelayPool {
             catch {
                 continue;
             }
+            this.cancelIdleClose(normalized);
             const relay = this.relays.get(normalized);
             if (relay) {
                 this.relays.delete(normalized);
@@ -305,6 +345,9 @@ export class RelayPool {
         }
     }
     destroy() {
+        for (const timer of this.idleTimers.values())
+            clearTimeout(timer);
+        this.idleTimers.clear();
         const all = [...this.relays.values()];
         this.relays.clear();
         this.seenOn.clear();

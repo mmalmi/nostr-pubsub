@@ -179,5 +179,7 @@ export interface NostrRuntimeOptions {
   historyTimeoutMs?: number;
   publishTimeoutMs?: number;
   reconnectDelayMs?: number;
+  /** Idle grace period (ms) before closing sockets opened only for transient/unconfigured relays (default 30000). */
+  transientIdleTimeoutMs?: number;
   onError?: (error: Error) => void;
 }

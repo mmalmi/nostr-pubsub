@@ -316,26 +316,34 @@ describe('native RelayPool and RelayConnection', () => {
     expect(relay.connected).toBe(true);
   });
 
-  it('closes idle unconfigured sockets after queryTransientRelay completes', async () => {
+  it('reuses warm unconfigured sockets across rapid transient queries and closes them once idle', async () => {
     const r1 = await makeRelay();
     const sk = generateSecretKey();
     const ev = finalizeEvent({ kind: 1, created_at: 500, tags: [], content: 'transient' }, sk);
     r1.server.events.push(ev);
+    let connections = 0;
+    r1.server.server.on('connection', () => { connections += 1; });
 
     const { NostrRuntime } = await import('../src/runtime.js');
     const rt = new NostrRuntime({
       relays: [],
       websocketImplementation: wsImpl,
       historyTimeoutMs: 1_000,
+      transientIdleTimeoutMs: 60,
     });
     cleanup.push(() => rt.close());
 
     const streamed: string[] = [];
-    const result = await rt.queryTransientRelay(r1.url, [{ kinds: [1] }], {
+    const first = await rt.queryTransientRelay(r1.url, [{ kinds: [1] }], {
       onEvent: (item) => streamed.push(item.id),
     });
-    expect(result.events.map((item) => item.id)).toEqual([ev.id]);
+    expect(first.events.map((item) => item.id)).toEqual([ev.id]);
     expect(streamed).toEqual([ev.id]);
+
+    const second = await rt.queryTransientRelay(r1.url, [{ kinds: [1] }]);
+    expect(second.events.map((item) => item.id)).toEqual([ev.id]);
+    expect(connections).toBe(1);
+
     await until(() => r1.server.clients.size === 0);
     expect(r1.server.clients.size).toBe(0);
   });

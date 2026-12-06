@@ -35,6 +35,7 @@ export declare class RelayPool {
     onRelayConnectionSuccess?: (url: string) => void;
     onRelayConnectionFailure?: (url: string) => void;
     private readonly relays;
+    private readonly idleTimers;
     private readonly verifyEventFn;
     private readonly publishTimeout;
     private readonly maxSeenIds;
@@ -57,6 +58,8 @@ export declare class RelayPool {
         maxWait?: number;
     }): Promise<string>[];
     closeIfIdle(rawUrl: string): boolean;
+    cancelIdleClose(rawUrl: string): void;
+    scheduleIdleClose(rawUrl: string, delayMs?: number, shouldClose?: () => boolean): void;
     listConnectionStatus(): Map<string, boolean>;
     close(relays: readonly string[]): void;
     destroy(): void;
