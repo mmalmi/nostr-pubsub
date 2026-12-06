@@ -2538,7 +2538,7 @@ dependencies = [
 
 [[package]]
 name = "nostr-pubsub-fips"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "async-trait",
  "hex",
@@ -2737,9 +2737,9 @@ dependencies = [
 
 [[package]]
 name = "nvpn-fips-core"
-version = "0.4.133"
+version = "0.4.134"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "51060a788f1f7de35090ceed281e97a84a67f7c17c214e050382c9119a63bf8a"
+checksum = "151d1408487f7f6c5863ea1e40e9afc4329c248beaf4d9ae4de5ee1290e2e421"
 dependencies = [
  "async-wsocket",
  "base64 0.22.1",
@@ -2806,9 +2806,9 @@ checksum = "653a04169fbdbe996d8a0980da0a2ea4ef7d0685f3b4a90569acf5efca41b2f6"
 
 [[package]]
 name = "nvpn-fips-tcp-endpoint"
-version = "0.2.67"
+version = "0.2.68"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5ef121f083514725daa5e1955fc64a9b43ddb69eeef18166ff4fbcb0ececd6a4"
+checksum = "38f77ffd4d8412978c919d21adede5417ef5e7fce7bda3eed24776e2eb49a110"
 dependencies = [
  "nvpn-fips-core",
  "nvpn-fips-tcp",
