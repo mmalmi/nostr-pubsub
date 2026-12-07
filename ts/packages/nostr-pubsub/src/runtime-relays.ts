@@ -9,16 +9,8 @@ import { RuntimeReconciliation } from './runtime-reconciliation.js';
 import { abortError, expired, selectStoredEvents } from './runtime-store.js';
 import { boundedVerifier } from './runtime-verifier.js';
 import {
-  authenticateRelay,
-  buildBatchPlan,
-  errorText,
-  filterKey,
-  jsonBytes,
-  normalizeRelays,
-  positive,
-  sameStringArray,
-  uniqueFilters,
-  type BatchPlan,
+  authenticateRelay, buildBatchPlan, canAdvanceSinceCursor, errorText, filterKey,
+  jsonBytes, normalizeRelays, positive, sameStringArray, uniqueFilters, type BatchPlan,
 } from './runtime-relay-batch.js';
 
 export { boundedVerifier, filterKey };
@@ -329,7 +321,7 @@ export class RuntimeRelays {
       if (!initialPlan.original.length) return;
       const filters = initialPlan.original.map((filter, index) => {
         const latest = link.latest.get(initialPlan.keys[index]!);
-        return link.eosed && latest !== undefined
+        return link.eosed && latest !== undefined && canAdvanceSinceCursor(filter)
           ? { ...filter, since: Math.max(filter.since ?? 0, latest - 1) }
           : filter;
       });

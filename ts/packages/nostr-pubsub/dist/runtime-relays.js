@@ -6,7 +6,7 @@ import { verifyNostrEvent, validateQueryOptions } from './types.js';
 import { RuntimeReconciliation } from './runtime-reconciliation.js';
 import { abortError, expired, selectStoredEvents } from './runtime-store.js';
 import { boundedVerifier } from './runtime-verifier.js';
-import { authenticateRelay, buildBatchPlan, errorText, filterKey, jsonBytes, normalizeRelays, positive, sameStringArray, uniqueFilters, } from './runtime-relay-batch.js';
+import { authenticateRelay, buildBatchPlan, canAdvanceSinceCursor, errorText, filterKey, jsonBytes, normalizeRelays, positive, sameStringArray, uniqueFilters, } from './runtime-relay-batch.js';
 export { boundedVerifier, filterKey };
 const MAX_TRANSIENT_RESULTS = 256;
 const MAX_TIMER_MS = 2_147_483_647;
@@ -324,7 +324,7 @@ export class RuntimeRelays {
                 return;
             const filters = initialPlan.original.map((filter, index) => {
                 const latest = link.latest.get(initialPlan.keys[index]);
-                return link.eosed && latest !== undefined
+                return link.eosed && latest !== undefined && canAdvanceSinceCursor(filter)
                     ? { ...filter, since: Math.max(filter.since ?? 0, latest - 1) }
                     : filter;
             });

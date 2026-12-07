@@ -18,6 +18,12 @@ export interface BatchPlan<TEntry extends BatchFilterEntry> {
 export declare function uniqueFilters<TEntry extends BatchFilterEntry>(entries: readonly TEntry[]): NostrFilter[];
 export declare function buildBatchPlan<TEntry extends BatchFilterEntry>(entries: readonly TEntry[]): BatchPlan<TEntry>;
 export declare function sameStringArray(a: readonly string[], b: readonly string[]): boolean;
+/**
+ * Returns whether a filter may safely advance its `since` cursor on reconnect/reopen.
+ * NIP-59 gift wraps (kind 1059) randomize `created_at` up to 48 hours in the past,
+ * so injecting a synthetic `since` onto kind-1059 or wildcard-kind filters drops future events.
+ */
+export declare function canAdvanceSinceCursor(filter: NostrFilter): boolean;
 export declare function filterKey(filter: NostrFilter): string;
 export declare function jsonBytes(value: unknown): number;
 export declare function positive(value: number | undefined, fallback: number): number;

@@ -409,4 +409,58 @@ describe('native RelayPool and RelayConnection', () => {
     await deadRt.query([{ kinds: [3] }], { cache: 'network-only' });
     expect(deadAttempts).toBe(1);
   });
+
+  it('never injects a synthetic since cursor onto NIP-59 kind 1059 gift-wrap subscriptions on reopen', async () => {
+    const r1 = await makeRelay();
+    const sk = generateSecretKey();
+    const recipient = 'b'.repeat(64);
+    const now = Math.floor(Date.now() / 1_000);
+    const firstWrap = finalizeEvent(
+      { kind: 1059, created_at: now - 10_000, tags: [['p', recipient]], content: 'wrap-1' },
+      sk,
+    );
+    const secondEarlierWrap = finalizeEvent(
+      { kind: 1059, created_at: now - 100_000, tags: [['p', recipient]], content: 'wrap-2' },
+      sk,
+    );
+    r1.server.events.push(firstWrap);
+
+    const { NostrRuntime } = await import('../src/runtime.js');
+    const rt = new NostrRuntime({
+      relays: [r1.url],
+      websocketImplementation: wsImpl,
+      batchWindowMs: 10,
+      historyTimeoutMs: 1_000,
+    });
+    cleanup.push(() => rt.close());
+
+    const received: string[] = [];
+    const live = rt.subscribe(
+      [{ kinds: [1059], '#p': [recipient] }],
+      { onEvent: (ev) => received.push(ev.id) },
+      { cache: 'network-only' },
+    );
+    let backfillClosed = false;
+    const backfill = rt.subscribe(
+      [{ kinds: [1059], '#p': [recipient], limit: 200 }],
+      {
+        onEvent: () => {},
+        onEose: () => {
+          backfill.close();
+          backfillClosed = true;
+        },
+      },
+      { cache: 'network-only' },
+    );
+    await until(() => backfillClosed && received.includes(firstWrap.id) && r1.server.requests.length >= 2);
+    // Reopened live REQ must NOT clamp kind 1059 with a synthetic `since`.
+    expect(r1.server.requests.at(-1)?.[0]).toEqual({ kinds: [1059], '#p': [recipient] });
+
+    // A later-arriving NIP-59 gift wrap with an earlier randomized created_at must still be delivered.
+    r1.server.events.push(secondEarlierWrap);
+    r1.server.emit(secondEarlierWrap);
+    await until(() => received.includes(secondEarlierWrap.id));
+    expect(received).toContain(secondEarlierWrap.id);
+    live.close();
+  });
 });

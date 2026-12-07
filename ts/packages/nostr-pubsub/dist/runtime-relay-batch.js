@@ -49,6 +49,16 @@ export function sameStringArray(a, b) {
             return false;
     return true;
 }
+/**
+ * Returns whether a filter may safely advance its `since` cursor on reconnect/reopen.
+ * NIP-59 gift wraps (kind 1059) randomize `created_at` up to 48 hours in the past,
+ * so injecting a synthetic `since` onto kind-1059 or wildcard-kind filters drops future events.
+ */
+export function canAdvanceSinceCursor(filter) {
+    if (filter.ids?.length)
+        return false;
+    return Array.isArray(filter.kinds) && filter.kinds.length > 0 && !filter.kinds.includes(1059);
+}
 function buildBatchIndex(filters) {
     const index = new RuntimeInterests();
     for (let i = 0; i < filters.length; i++)
