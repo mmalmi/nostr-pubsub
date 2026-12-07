@@ -137,6 +137,8 @@ export function createPrivateRelayPublisher(options = {}) {
             relays, store: operationStore, sources: [...sources.values()],
             websocketImplementation: options.websocketImplementation,
             publishTimeoutMs: options.publishTimeoutMs, historyTimeoutMs: options.historyTimeoutMs,
+            reconnectDelayMs: options.reconnectDelayMs, maxReconnectDelayMs: options.maxReconnectDelayMs,
+            relayBackoff: options.relayBackoff,
             onError: options.onError,
             signAuthEvent: async (_relay, template) => finalizeEvent(template, generateSecretKey()),
         });

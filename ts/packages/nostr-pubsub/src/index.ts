@@ -284,7 +284,7 @@ export { MemoryEventStore, selectStoredEvents, storeRuntimeEvent } from './runti
 export type {
   NostrRuntimeOptions, RuntimeBeforeParse, RuntimeBeforeVerify, RuntimeCacheMode, RuntimeCompletion, RuntimeEventHeader, RuntimeEventInfo, RuntimeEventStore,
   RuntimeMetrics, RuntimeOutboxEntry, RuntimePendingScope, RuntimePublishOptions, RuntimePublishResult, RuntimeQueryOptions,
-  RuntimeQueryResult, RuntimeRelayStats, RuntimeReconciliationOptions, RuntimeSource, RuntimeSubscribeOptions,
+  RuntimeQueryResult, RuntimeRelayBackoffState, RuntimeRelayStats, RuntimeReconciliationOptions, RuntimeSource, RuntimeSubscribeOptions,
   RuntimeSubscription, RuntimeSubscriptionHandlers, RuntimeTransientQueryOptions,
 } from './runtime-types.js';
 

@@ -58,6 +58,8 @@ export declare class RuntimeRelays {
     private readonly batches;
     private readonly transientQueries;
     private readonly relayBackoff;
+    private readonly ownsRelayBackoff;
+    private readonly maxReconnectDelayMs;
     private pending;
     private timer?;
     private stopped;

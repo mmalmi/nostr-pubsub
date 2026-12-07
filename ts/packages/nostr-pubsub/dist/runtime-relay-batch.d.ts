@@ -2,7 +2,7 @@ import type { RelayConnection } from './relay-connection.js';
 import { type CompiledNostrFilter } from './filter.js';
 import { RuntimeInterests } from './runtime-interests.js';
 import { type NostrFilter } from './types.js';
-import type { NostrRuntimeOptions } from './runtime-types.js';
+import type { NostrRuntimeOptions, RuntimeRelayBackoffState } from './runtime-types.js';
 export interface BatchFilterEntry {
     readonly filters: NostrFilter[];
     readonly closed: boolean;
@@ -31,4 +31,6 @@ export declare function normalizeRelays(urls: readonly string[]): string[];
 export declare function errorText(error: unknown): string;
 export declare function asError(error: unknown): Error;
 export declare function boundedPromise<T>(promise: Promise<T>, timeout: number): Promise<T>;
+export declare function recordRelayConnectionBackoff(backoff: Map<string, RuntimeRelayBackoffState>, url: string, reason: string, baseDelayMs: number, maxDelayMs: number, now?: number): number;
+export declare function clearChangedRelayBackoff(backoff: Map<string, RuntimeRelayBackoffState>, previousRelays: readonly string[], nextRelays: readonly string[]): void;
 export declare function authenticateRelay(relay: RelayConnection, url: string, signAuthEvent: NonNullable<NostrRuntimeOptions['signAuthEvent']>, timeoutMs: number): Promise<void>;

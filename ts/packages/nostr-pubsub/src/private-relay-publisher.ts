@@ -91,7 +91,8 @@ export function publicationLaneStore(store: RuntimeEventStore, lane: 'public' | 
 export type PrivatePublicationSource = Pick<RuntimeSource, 'id' | 'publishAcceptance'>
   & Required<Pick<RuntimeSource, 'publish'>>;
 export type PrivateRelayPublisherOptions = Pick<NostrRuntimeOptions,
-  'relays' | 'store' | 'websocketImplementation' | 'publishTimeoutMs' | 'historyTimeoutMs' | 'onError'>
+  'relays' | 'store' | 'websocketImplementation' | 'publishTimeoutMs' | 'historyTimeoutMs'
+  | 'reconnectDelayMs' | 'maxReconnectDelayMs' | 'relayBackoff' | 'onError'>
   & { sources?: readonly PrivatePublicationSource[] };
 export type PrivateRelayPublisher = Pick<NostrRuntime,
   'publish' | 'retryPending' | 'setRelays' | 'getRelayStats' | 'removeSource' | 'close'>
@@ -140,6 +141,8 @@ export function createPrivateRelayPublisher(options: PrivateRelayPublisherOption
       relays, store: operationStore, sources: [...sources.values()],
       websocketImplementation: options.websocketImplementation,
       publishTimeoutMs: options.publishTimeoutMs, historyTimeoutMs: options.historyTimeoutMs,
+      reconnectDelayMs: options.reconnectDelayMs, maxReconnectDelayMs: options.maxReconnectDelayMs,
+      relayBackoff: options.relayBackoff,
       onError: options.onError,
       signAuthEvent: async (_relay, template) => finalizeEvent(template, generateSecretKey()),
     });

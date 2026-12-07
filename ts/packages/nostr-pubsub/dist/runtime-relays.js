@@ -6,7 +6,7 @@ import { verifyNostrEvent, validateQueryOptions } from './types.js';
 import { RuntimeReconciliation } from './runtime-reconciliation.js';
 import { abortError, expired, selectStoredEvents } from './runtime-store.js';
 import { boundedVerifier } from './runtime-verifier.js';
-import { authenticateRelay, buildBatchPlan, canAdvanceSinceCursor, errorText, filterKey, jsonBytes, normalizeRelays, positive, sameStringArray, uniqueFilters, } from './runtime-relay-batch.js';
+import { authenticateRelay, buildBatchPlan, canAdvanceSinceCursor, clearChangedRelayBackoff, errorText, filterKey, jsonBytes, normalizeRelays, positive, recordRelayConnectionBackoff, sameStringArray, uniqueFilters, } from './runtime-relay-batch.js';
 export { boundedVerifier, filterKey };
 const MAX_TRANSIENT_RESULTS = 256;
 const MAX_TIMER_MS = 2_147_483_647;
@@ -20,7 +20,9 @@ export class RuntimeRelays {
     relays;
     batches = new Set();
     transientQueries = new Set();
-    relayBackoff = new Map();
+    relayBackoff;
+    ownsRelayBackoff;
+    maxReconnectDelayMs;
     pending = [];
     timer;
     stopped = false;
@@ -35,6 +37,9 @@ export class RuntimeRelays {
             this.reconciliation = new RuntimeReconciliation(options.reconciliation, options.store);
         this.verifier = verifier ?? boundedVerifier(options.verifyEvent ?? verifyEvent);
         this.relays = normalizeRelays(options.relays ?? []);
+        this.relayBackoff = options.relayBackoff ?? new Map();
+        this.ownsRelayBackoff = options.relayBackoff === undefined;
+        this.maxReconnectDelayMs = positive(options.maxReconnectDelayMs, 60_000);
         this.maxFilters = positive(options.maxFiltersPerBatch, 20);
         this.maxBytes = positive(options.maxFilterBytesPerBatch, 32768);
         this.transientIdleMs = Math.max(0, Math.floor(options.transientIdleTimeoutMs ?? 30_000));
@@ -135,12 +140,13 @@ export class RuntimeRelays {
             } };
     }
     setRelays(urls) {
+        const previous = this.relays;
         const next = normalizeRelays(urls);
-        const removed = this.relays.filter((url) => !next.includes(url));
+        const removed = previous.filter((url) => !next.includes(url));
         this.relays = next;
         for (const url of next)
             this.pool.cancelIdleClose(url);
-        this.relayBackoff.clear();
+        clearChangedRelayBackoff(this.relayBackoff, previous, next);
         for (const batch of this.batches)
             if (batch.entries[0]?.relays === undefined)
                 this.reopen(batch, true);
@@ -154,6 +160,9 @@ export class RuntimeRelays {
         }));
     }
     async publishOne(url, event) {
+        const backoff = this.relayBackoff.get(url);
+        if (backoff && Date.now() < backoff.nextRetryAt)
+            throw new Error(backoff.reason);
         const timeout = this.options.publishTimeoutMs ?? 5000;
         try {
             const relay = await this.pool.ensureRelay(url, { connectionTimeout: timeout });
@@ -168,6 +177,11 @@ export class RuntimeRelays {
                 await relay.publish(event, timeout);
             }
         }
+        catch (error) {
+            if (!this.pool.listConnectionStatus().get(url))
+                recordRelayConnectionBackoff(this.relayBackoff, url, errorText(error), this.options.reconnectDelayMs ?? 500, this.maxReconnectDelayMs);
+            throw error;
+        }
         finally {
             this.scheduleIdleClose(url);
         }
@@ -181,7 +195,8 @@ export class RuntimeRelays {
         this.pending = [];
         for (const batch of [...this.batches])
             this.closeBatch(batch);
-        this.relayBackoff.clear();
+        if (this.ownsRelayBackoff)
+            this.relayBackoff.clear();
         this.reconciliation?.close();
         this.pool.destroy();
     }
@@ -503,16 +518,9 @@ export class RuntimeRelays {
             if (!entry.closed)
                 entry.state(url, false, reason);
         const base = this.options.reconnectDelayMs ?? 500;
-        let delay;
-        if (recordConnectionFailure) {
-            const prev = this.relayBackoff.get(url);
-            const attempts = prev ? prev.attempts + 1 : 0;
-            delay = Math.min(30_000, base * 2 ** Math.min(attempts, 6));
-            this.relayBackoff.set(url, { attempts, nextRetryAt: Date.now() + delay, reason });
-        }
-        else {
-            delay = Math.min(30_000, base * 2 ** Math.min(link.attempts++, 6));
-        }
+        const delay = recordConnectionFailure
+            ? recordRelayConnectionBackoff(this.relayBackoff, url, reason, base, this.maxReconnectDelayMs)
+            : Math.min(this.maxReconnectDelayMs, base * 2 ** Math.min(link.attempts++, 10));
         if (batch.closed || batch.entries[0]?.transient)
             return;
         link.timer = setTimeout(() => { link.timer = undefined; link.authenticating = false; void this.connect(batch, url, link); }, delay);

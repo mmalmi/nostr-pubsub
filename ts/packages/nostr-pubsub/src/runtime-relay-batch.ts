@@ -2,7 +2,7 @@ import type { RelayConnection } from './relay-connection.js';
 import { compileNostrFilter, type CompiledNostrFilter } from './filter.js';
 import { RuntimeInterests } from './runtime-interests.js';
 import { verifyNostrEvent, type NostrFilter } from './types.js';
-import type { NostrRuntimeOptions } from './runtime-types.js';
+import type { NostrRuntimeOptions, RuntimeRelayBackoffState } from './runtime-types.js';
 
 const utf8Encoder = new TextEncoder();
 
@@ -122,6 +122,35 @@ export function boundedPromise<T>(promise: Promise<T>, timeout: number): Promise
       (error) => { clearTimeout(timer); reject(error); },
     );
   });
+}
+
+export function recordRelayConnectionBackoff(
+  backoff: Map<string, RuntimeRelayBackoffState>,
+  url: string,
+  reason: string,
+  baseDelayMs: number,
+  maxDelayMs: number,
+  now = Date.now(),
+): number {
+  const prev = backoff.get(url);
+  if (prev && now < prev.nextRetryAt) {
+    return Math.max(1, prev.nextRetryAt - now);
+  }
+  const attempts = prev ? prev.attempts + 1 : 0;
+  const delay = Math.min(maxDelayMs, baseDelayMs * 2 ** Math.min(attempts, 10));
+  backoff.set(url, { attempts, nextRetryAt: now + delay, reason });
+  return delay;
+}
+
+export function clearChangedRelayBackoff(
+  backoff: Map<string, RuntimeRelayBackoffState>,
+  previousRelays: readonly string[],
+  nextRelays: readonly string[],
+): void {
+  const previous = new Set(previousRelays);
+  const next = new Set(nextRelays);
+  for (const url of previous) if (!next.has(url)) backoff.delete(url);
+  for (const url of next) if (!previous.has(url)) backoff.delete(url);
 }
 
 export async function authenticateRelay(

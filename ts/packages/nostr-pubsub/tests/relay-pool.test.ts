@@ -463,4 +463,87 @@ describe('native RelayPool and RelayConnection', () => {
     expect(received).toContain(secondEarlierWrap.id);
     live.close();
   });
+
+  it('deduplicates concurrent dead-relay failures, shares backoff across isolated runtimes, preserves unchanged backoff on setRelays, and gates publish retries', async () => {
+    const { NostrRuntime } = await import('../src/runtime.js');
+    const { createPrivateRelayPublisher } = await import('../src/private-relay-publisher.js');
+    const deadUrl = 'wss://dead-shared.example/';
+    const otherUrl = 'wss://other-relay.example/';
+    const sharedBackoff = new Map<string, { attempts: number; nextRetryAt: number; reason: string }>();
+    let deadAttempts = 0;
+
+    class SlowFailSocket {
+      static OPEN = 1;
+      readyState = 0;
+      onopen?: () => void;
+      onmessage?: (ev: MessageEvent) => void;
+      onclose?: () => void;
+      onerror?: () => void;
+      constructor(readonly url: string) {
+        if (url === deadUrl) deadAttempts += 1;
+        setTimeout(() => this.onerror?.(), 20);
+      }
+      send() {}
+      close() { this.readyState = 3; }
+    }
+
+    const rtA = new NostrRuntime({
+      relays: [deadUrl],
+      websocketImplementation: SlowFailSocket as unknown as typeof WebSocket,
+      batchWindowMs: 0,
+      reconnectDelayMs: 500,
+      maxReconnectDelayMs: 60_000,
+      historyTimeoutMs: 1_000,
+      publishTimeoutMs: 500,
+      relayBackoff: sharedBackoff,
+    });
+    const rtB = new NostrRuntime({
+      relays: [deadUrl],
+      websocketImplementation: SlowFailSocket as unknown as typeof WebSocket,
+      batchWindowMs: 0,
+      reconnectDelayMs: 500,
+      maxReconnectDelayMs: 60_000,
+      historyTimeoutMs: 1_000,
+      publishTimeoutMs: 500,
+      relayBackoff: sharedBackoff,
+    });
+    const privateSender = createPrivateRelayPublisher({
+      relays: [deadUrl],
+      websocketImplementation: SlowFailSocket as unknown as typeof WebSocket,
+      reconnectDelayMs: 500,
+      maxReconnectDelayMs: 60_000,
+      publishTimeoutMs: 500,
+      relayBackoff: sharedBackoff,
+    });
+    cleanup.push(() => rtA.close(), () => rtB.close(), () => privateSender.close());
+
+    // Two concurrent isolated batches in rtA failing on one handshake increment backoff only once.
+    await Promise.all([
+      rtA.query([{ kinds: [1] }], { cache: 'network-only', isolated: true }),
+      rtA.query([{ kinds: [0] }], { cache: 'network-only', isolated: true }),
+    ]);
+    expect(deadAttempts).toBe(1);
+    expect(sharedBackoff.get(deadUrl)?.attempts).toBe(0);
+
+    // Separate isolated runtime rtB and publish attempts honor the shared backoff without redialing.
+    await rtB.query([{ kinds: [3] }], { cache: 'network-only' });
+    const sk = generateSecretKey();
+    const note = finalizeEvent({ kind: 1, created_at: Math.floor(Date.now() / 1_000), tags: [], content: 'hello' }, sk);
+    await rtA.publish(note, { queue: false });
+    const wrap = finalizeEvent({
+      kind: 1059, created_at: Math.floor(Date.now() / 1_000), tags: [['p', 'a'.repeat(64)]], content: 'cipher',
+    }, sk);
+    await privateSender.publish(wrap, { queue: false });
+    expect(deadAttempts).toBe(1);
+
+    // Adding an unrelated relay via setRelays must preserve backoff for unchanged deadUrl.
+    rtA.setRelays([deadUrl, otherUrl]);
+    expect(sharedBackoff.has(deadUrl)).toBe(true);
+    await rtA.query([{ kinds: [1] }], { relays: [deadUrl], cache: 'network-only' });
+    expect(deadAttempts).toBe(1);
+
+    // Removing deadUrl clears its backoff so re-adding tries fresh.
+    rtA.setRelays([otherUrl]);
+    expect(sharedBackoff.has(deadUrl)).toBe(false);
+  });
 });

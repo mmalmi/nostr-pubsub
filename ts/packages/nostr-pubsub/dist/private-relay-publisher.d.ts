@@ -18,7 +18,7 @@ export declare function privateEnvelopeAllowed(event: NostrEvent): boolean;
  */
 export declare function publicationLaneStore(store: RuntimeEventStore, lane: 'public' | 'private'): RuntimeEventStore;
 export type PrivatePublicationSource = Pick<RuntimeSource, 'id' | 'publishAcceptance'> & Required<Pick<RuntimeSource, 'publish'>>;
-export type PrivateRelayPublisherOptions = Pick<NostrRuntimeOptions, 'relays' | 'store' | 'websocketImplementation' | 'publishTimeoutMs' | 'historyTimeoutMs' | 'onError'> & {
+export type PrivateRelayPublisherOptions = Pick<NostrRuntimeOptions, 'relays' | 'store' | 'websocketImplementation' | 'publishTimeoutMs' | 'historyTimeoutMs' | 'reconnectDelayMs' | 'maxReconnectDelayMs' | 'relayBackoff' | 'onError'> & {
     sources?: readonly PrivatePublicationSource[];
 };
 export type PrivateRelayPublisher = Pick<NostrRuntime, 'publish' | 'retryPending' | 'setRelays' | 'getRelayStats' | 'removeSource' | 'close'> & {

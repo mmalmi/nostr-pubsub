@@ -101,6 +101,26 @@ export function boundedPromise(promise, timeout) {
         promise.then((value) => { clearTimeout(timer); resolve(value); }, (error) => { clearTimeout(timer); reject(error); });
     });
 }
+export function recordRelayConnectionBackoff(backoff, url, reason, baseDelayMs, maxDelayMs, now = Date.now()) {
+    const prev = backoff.get(url);
+    if (prev && now < prev.nextRetryAt) {
+        return Math.max(1, prev.nextRetryAt - now);
+    }
+    const attempts = prev ? prev.attempts + 1 : 0;
+    const delay = Math.min(maxDelayMs, baseDelayMs * 2 ** Math.min(attempts, 10));
+    backoff.set(url, { attempts, nextRetryAt: now + delay, reason });
+    return delay;
+}
+export function clearChangedRelayBackoff(backoff, previousRelays, nextRelays) {
+    const previous = new Set(previousRelays);
+    const next = new Set(nextRelays);
+    for (const url of previous)
+        if (!next.has(url))
+            backoff.delete(url);
+    for (const url of next)
+        if (!previous.has(url))
+            backoff.delete(url);
+}
 export async function authenticateRelay(relay, url, signAuthEvent, timeoutMs) {
     await relay.auth(async (template) => verifyNostrEvent(await signAuthEvent(url, template)), timeoutMs);
 }

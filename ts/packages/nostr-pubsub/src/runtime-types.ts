@@ -158,6 +158,12 @@ export interface RuntimeReconciliationOptions {
   /** Override NIP-11 retrieval, e.g. in a worker with a controlled network adapter. */
   fetch?: typeof globalThis.fetch;
 }
+export interface RuntimeRelayBackoffState {
+  attempts: number;
+  nextRetryAt: number;
+  reason: string;
+}
+
 export interface NostrRuntimeOptions {
   relays?: readonly string[];
   store?: RuntimeEventStore;
@@ -179,6 +185,10 @@ export interface NostrRuntimeOptions {
   historyTimeoutMs?: number;
   publishTimeoutMs?: number;
   reconnectDelayMs?: number;
+  /** Maximum exponential backoff delay (ms) for unreachable relays (default 60000). */
+  maxReconnectDelayMs?: number;
+  /** Optional shared connection-failure backoff map across isolated NostrRuntime scopes. */
+  relayBackoff?: Map<string, RuntimeRelayBackoffState>;
   /** Idle grace period (ms) before closing sockets opened only for transient/unconfigured relays (default 30000). */
   transientIdleTimeoutMs?: number;
   onError?: (error: Error) => void;
