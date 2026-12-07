@@ -1,10 +1,6 @@
 name: Publish npm packages
 
 on:
-  push:
-    tags:
-      - 'nostr-pubsub-ts-v*'
-      - 'nostr-pubsub-reconcile-ts-v*'
   workflow_dispatch:
     inputs:
       tag:
