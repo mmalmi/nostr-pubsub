@@ -27,7 +27,7 @@ nostr-sdk = "0.44.1"
 nostr-pubsub = { version = "0.1.26", path = "crates/nostr-pubsub" }
 nostr-pubsub-reconcile = { version = "0.1.5", path = "crates/nostr-pubsub-reconcile" }
 nostr-pubsub-social-graph = { version = "0.3.5", path = "crates/nostr-pubsub-social-graph" }
-nostr-social-graph = "0.2.6"
+nostr-social-graph = "0.2.7"
 nostr-social-memory = "0.2.1"
 serde = { version = "1", features = ["derive"] }
 tempfile = "3"
