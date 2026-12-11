@@ -7,7 +7,15 @@ Optional actual-relay backend for `nostr-pubsub`.
 relays as one source in the pubsub routing graph, usually after local indexes
 and direct peer transports.
 Queries and subscriptions use only the configured relays, including when
-multiple buses share one SDK client.
+multiple buses share one SDK client. Native builds trust operating system CAs
+alongside the bundled public CA roots. Browser builds use the browser's trust
+store.
+
+For callers that need remote confirmation, `query_to_eose` reports which
+relays finished their stored-event response separately from any verified
+events received. An empty result without a completed relay is not evidence
+of empty history. `publish_confirmed` waits for a matching positive relay
+`OK`; `enqueue` and the core `EventBus::publish` still only queue.
 
 Live subscriptions recover known SDK notification gaps by replaying their
 original filters on the configured relays, including their time bounds and

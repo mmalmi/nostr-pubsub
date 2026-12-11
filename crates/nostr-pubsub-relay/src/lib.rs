@@ -1,6 +1,8 @@
 //! Actual Nostr relay backend for `nostr-pubsub`.
 
+mod confirmed;
 mod session;
+pub use confirmed::RelayQueryReport;
 pub use session::{RelaySession, RelaySessionEvent};
 
 #[cfg(test)]
