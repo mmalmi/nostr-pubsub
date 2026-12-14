@@ -15,6 +15,7 @@ export declare class FipsPubsubInvWantState {
     }>, validSubscriptionIds: string[], nowMs: number): WantRequest | undefined;
     complete(peerId: string, subscriptionId: string, eventId: string, eventKind: number, payloadBytes: number, offeredIds?: string[]): number | undefined;
     retryDue(nowMs: number, retryAfterMs: number): WantRequest[];
+    nextDeadlineMs(nowMs: number, retryAfterMs: number): number | undefined;
     removeSubscription(subscriptionId: string): void;
     dropPeer(peerId: string): void;
     clear(): void;

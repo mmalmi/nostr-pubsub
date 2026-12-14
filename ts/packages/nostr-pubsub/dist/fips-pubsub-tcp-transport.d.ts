@@ -15,6 +15,8 @@ export interface FipsPubsubTcpTransportCallbacks {
     connected(peerId: string): void;
     disconnected(peerId: string): void;
     tick(nowMs: number): void;
+    /** Earliest timestamp at which `tick` has pending work, or `undefined` when idle. */
+    nextTickAt?(nowMs: number): number | undefined;
     error(error: Error): void;
 }
 /** Reliable record transport shared with Rust's `WireTcpDriver`. */
@@ -34,6 +36,7 @@ export declare class FipsPubsubTcpTransport {
     private driveNeedsPoll;
     private readCursor;
     private writeCursor;
+    private flushYielded;
     private disposed;
     constructor(endpoint: FipsDatagramEndpoint, localPeerId: string, options: FipsPubsubTcpTransportOptions, callbacks: FipsPubsubTcpTransportCallbacks, isnSeed?: bigint | number);
     connectPeer(peer: string, nowMs?: number): Promise<void>;

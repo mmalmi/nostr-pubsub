@@ -31,6 +31,7 @@ export class FipsPubsubTcpTransport {
     driveNeedsPoll = false;
     readCursor = 0;
     writeCursor = 0;
+    flushYielded = false;
     disposed = false;
     constructor(endpoint, localPeerId, options, callbacks, isnSeed = 1n) {
         this.options = options;
@@ -180,7 +181,7 @@ export class FipsPubsubTcpTransport {
             this.callbacks.tick(nowMs);
         }
         finally {
-            this.armTimer();
+            this.armTimer(Date.now());
         }
     }
     async acceptConnections() {
@@ -323,6 +324,7 @@ export class FipsPubsubTcpTransport {
         }
     }
     async flushQueues(nowMs) {
+        this.flushYielded = false;
         const entries = [...this.active];
         if (entries.length === 0)
             return;
@@ -345,6 +347,9 @@ export class FipsPubsubTcpTransport {
                 this.queues.accept(peer, accepted);
             }
         }
+        if (budget === 0) {
+            this.flushYielded = entries.some(([peer]) => this.queues.has(peer));
+        }
     }
     async finishRemoteCloses(nowMs) {
         for (const [peer, id] of this.active) {
@@ -353,17 +358,35 @@ export class FipsPubsubTcpTransport {
             }
         }
     }
-    armTimer() {
+    armTimer(nowMs = Date.now()) {
         if (this.timer !== undefined)
             clearTimeout(this.timer);
         if (this.disposed || (this.connections.size === 0 && this.queues.snapshot().records === 0)) {
             this.timer = undefined;
             return;
         }
+        let nextAt;
+        if (this.flushYielded) {
+            nextAt = nowMs + 1;
+        }
+        else {
+            const tcpEndpoint = this.tcp;
+            nextAt = typeof tcpEndpoint.nextPollAt === 'function'
+                ? tcpEndpoint.nextPollAt(nowMs)
+                : nowMs + TCP_POLL_INTERVAL_MS;
+            const tickAt = this.callbacks.nextTickAt?.(nowMs);
+            if (tickAt !== undefined && (nextAt === undefined || tickAt < nextAt))
+                nextAt = tickAt;
+        }
+        if (nextAt === undefined) {
+            this.timer = undefined;
+            return;
+        }
+        const delayMs = Math.max(1, nextAt - nowMs);
         this.timer = setTimeout(() => {
             this.timer = undefined;
             this.scheduleDrive(true);
-        }, TCP_POLL_INTERVAL_MS);
+        }, delayMs);
         const timer = this.timer;
         timer.unref?.();
     }

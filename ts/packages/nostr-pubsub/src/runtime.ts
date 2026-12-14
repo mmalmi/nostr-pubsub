@@ -53,7 +53,7 @@ export class NostrRuntime {
       onDuplicate: () => { this.counters.receivedEvents++; this.counters.duplicateEvents++; },
     });
     for (const source of options.sources ?? []) this.sources.set(source.id, source);
-    this.scheduleRetry();
+    void Promise.resolve(this.store.listPending()).then((rows) => { if (!this.stopped && pendingPublications(rows).length) this.scheduleRetry(); }, (error) => this.options.onError?.(asError(error)));
   }
   subscribe(filters: NostrFilter[], handlers: RuntimeSubscriptionHandlers, options: RuntimeSubscribeOptions = {}): RuntimeSubscription {
     this.ensureOpen();
@@ -187,8 +187,10 @@ export class NostrRuntime {
   async retryPending(): Promise<void> {
     if (this.stopped || this.retrying) return;
     this.retrying = true;
+    let sawPending = false;
     try {
       const pending = pendingPublications(await this.store.listPending());
+      sawPending = pending.length > 0;
       for (let offset = 0; offset < pending.length && !this.stopped; offset += 4) {
         await Promise.all(pending.slice(offset, offset + 4).map(({ event, relays, sources }) => {
           const { result, delivery } = this.startPublish(event, { relays, sources });
@@ -196,6 +198,7 @@ export class NostrRuntime {
         }));
       }
     } finally { this.retrying = false; }
+    if (!this.stopped && sawPending && pendingPublications(await this.store.listPending()).length) this.scheduleRetry();
   }
   setRelays(urls: readonly string[]): void {
     this.ensureOpen(); this.relays.setRelays(urls);
@@ -274,14 +277,7 @@ export class NostrRuntime {
     catch (error) { this.counters.verificationFailures++; throw error; }
   }
   /** Return a write only when history must wait for admission. */
-  private readEvent(
-    listener: Listener,
-    raw: NostrEvent,
-    source: string,
-    durable = false,
-    prechecked = false,
-    preverified = false,
-  ): Promise<boolean> | undefined {
+  private readEvent(listener: Listener, raw: NostrEvent, source: string, durable = false, prechecked = false, preverified = false): Promise<boolean> | undefined {
     if (!prechecked && !this.acceptsListener(listener, raw)) { this.counters.filteredEvents++; return; }
     // Relay deliveries arrive already verified and frozen with `this.verifier`.
     const event = preverified ? raw as NostrVerifiedEvent : this.verify(raw);
@@ -477,13 +473,13 @@ export class NostrRuntime {
     if (accepted) {
       if (queue) await updatePublicationScope(this.store, event, options, 'retire');
       if (!echo) await this.ingest(event, 'local-publish');
-    }
+    } else if (queue) this.scheduleRetry();
     return { accepted, remoteAccepted: accepted, queued: queue && !accepted, sources: outcomes.map((outcome) => ({ ...outcome })) };
   }
   private scheduleRetry(): void {
-    this.retryTimer = setTimeout(() => {
-      void this.retryPending().catch((error) => this.options.onError?.(asError(error))).finally(() => { if (!this.stopped) this.scheduleRetry(); });
-    }, 5000);
+    if (this.stopped || this.retryTimer !== undefined) return;
+    this.retryTimer = setTimeout(() => { this.retryTimer = undefined; void this.retryPending().catch((error) => this.options.onError?.(asError(error))); }, 5000);
+    (this.retryTimer as ReturnType<typeof setTimeout> & { unref?: () => void }).unref?.();
   }
   private report(listener: Listener, error: unknown): void {
     const normalized = asError(error);

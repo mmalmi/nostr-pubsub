@@ -39,7 +39,8 @@ export class NostrRuntime {
         });
         for (const source of options.sources ?? [])
             this.sources.set(source.id, source);
-        this.scheduleRetry();
+        void Promise.resolve(this.store.listPending()).then((rows) => { if (!this.stopped && pendingPublications(rows).length)
+            this.scheduleRetry(); }, (error) => this.options.onError?.(asError(error)));
     }
     subscribe(filters, handlers, options = {}) {
         this.ensureOpen();
@@ -194,8 +195,10 @@ export class NostrRuntime {
         if (this.stopped || this.retrying)
             return;
         this.retrying = true;
+        let sawPending = false;
         try {
             const pending = pendingPublications(await this.store.listPending());
+            sawPending = pending.length > 0;
             for (let offset = 0; offset < pending.length && !this.stopped; offset += 4) {
                 await Promise.all(pending.slice(offset, offset + 4).map(({ event, relays, sources }) => {
                     const { result, delivery } = this.startPublish(event, { relays, sources });
@@ -206,6 +209,8 @@ export class NostrRuntime {
         finally {
             this.retrying = false;
         }
+        if (!this.stopped && sawPending && pendingPublications(await this.store.listPending()).length)
+            this.scheduleRetry();
     }
     setRelays(urls) {
         this.ensureOpen();
@@ -591,13 +596,15 @@ export class NostrRuntime {
             if (!echo)
                 await this.ingest(event, 'local-publish');
         }
+        else if (queue)
+            this.scheduleRetry();
         return { accepted, remoteAccepted: accepted, queued: queue && !accepted, sources: outcomes.map((outcome) => ({ ...outcome })) };
     }
     scheduleRetry() {
-        this.retryTimer = setTimeout(() => {
-            void this.retryPending().catch((error) => this.options.onError?.(asError(error))).finally(() => { if (!this.stopped)
-                this.scheduleRetry(); });
-        }, 5000);
+        if (this.stopped || this.retryTimer !== undefined)
+            return;
+        this.retryTimer = setTimeout(() => { this.retryTimer = undefined; void this.retryPending().catch((error) => this.options.onError?.(asError(error))); }, 5000);
+        this.retryTimer.unref?.();
     }
     report(listener, error) {
         const normalized = asError(error);

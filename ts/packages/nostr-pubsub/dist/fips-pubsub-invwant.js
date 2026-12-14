@@ -92,6 +92,21 @@ export class FipsPubsubInvWantState {
         }
         return retries;
     }
+    nextDeadlineMs(nowMs, retryAfterMs) {
+        if (this.pending.size === 0)
+            return undefined;
+        let earliest;
+        for (const pending of this.pending.values()) {
+            const due = pending.needsRequest
+                ? nowMs
+                : pending.alternatives.length > 0
+                    ? Math.min(pending.expiresAtMs, pending.requestedAtMs + retryAfterMs)
+                    : pending.expiresAtMs;
+            if (earliest === undefined || due < earliest)
+                earliest = due;
+        }
+        return earliest;
+    }
     removeSubscription(subscriptionId) {
         for (const [eventId, pending] of this.pending) {
             pending.selected.subscriptionIds.delete(subscriptionId);

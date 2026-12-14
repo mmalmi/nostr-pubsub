@@ -46,6 +46,8 @@ export interface FipsPubsubTcpTransportCallbacks {
   connected(peerId: string): void;
   disconnected(peerId: string): void;
   tick(nowMs: number): void;
+  /** Earliest timestamp at which `tick` has pending work, or `undefined` when idle. */
+  nextTickAt?(nowMs: number): number | undefined;
   error(error: Error): void;
 }
 
@@ -64,6 +66,7 @@ export class FipsPubsubTcpTransport {
   private driveNeedsPoll = false;
   private readCursor = 0;
   private writeCursor = 0;
+  private flushYielded = false;
   private disposed = false;
 
   constructor(
@@ -222,7 +225,7 @@ export class FipsPubsubTcpTransport {
       await this.refreshActive();
       this.callbacks.tick(nowMs);
     } finally {
-      this.armTimer();
+      this.armTimer(Date.now());
     }
   }
 
@@ -354,6 +357,7 @@ export class FipsPubsubTcpTransport {
   }
 
   private async flushQueues(nowMs: number): Promise<void> {
+    this.flushYielded = false;
     const entries = [...this.active];
     if (entries.length === 0) return;
     const start = this.writeCursor % entries.length;
@@ -373,6 +377,9 @@ export class FipsPubsubTcpTransport {
         this.queues.accept(peer, accepted);
       }
     }
+    if (budget === 0) {
+      this.flushYielded = entries.some(([peer]) => this.queues.has(peer));
+    }
   }
 
   private async finishRemoteCloses(nowMs: number): Promise<void> {
@@ -383,16 +390,32 @@ export class FipsPubsubTcpTransport {
     }
   }
 
-  private armTimer(): void {
+  private armTimer(nowMs = Date.now()): void {
     if (this.timer !== undefined) clearTimeout(this.timer);
     if (this.disposed || (this.connections.size === 0 && this.queues.snapshot().records === 0)) {
       this.timer = undefined;
       return;
     }
+    let nextAt: number | undefined;
+    if (this.flushYielded) {
+      nextAt = nowMs + 1;
+    } else {
+      const tcpEndpoint = this.tcp as FipsTcpEndpoint & { nextPollAt?(nowMs?: number): number | undefined };
+      nextAt = typeof tcpEndpoint.nextPollAt === 'function'
+        ? tcpEndpoint.nextPollAt(nowMs)
+        : nowMs + TCP_POLL_INTERVAL_MS;
+      const tickAt = this.callbacks.nextTickAt?.(nowMs);
+      if (tickAt !== undefined && (nextAt === undefined || tickAt < nextAt)) nextAt = tickAt;
+    }
+    if (nextAt === undefined) {
+      this.timer = undefined;
+      return;
+    }
+    const delayMs = Math.max(1, nextAt - nowMs);
     this.timer = setTimeout(() => {
       this.timer = undefined;
       this.scheduleDrive(true);
-    }, TCP_POLL_INTERVAL_MS);
+    }, delayMs);
     const timer = this.timer as ReturnType<typeof setTimeout> & { unref?: () => void };
     timer.unref?.();
   }

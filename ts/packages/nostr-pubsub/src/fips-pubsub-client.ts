@@ -109,6 +109,10 @@ export class FipsNostrPubsubClient {
         connected: (peerId) => this.handleTransportConnected(peerId),
         disconnected: (peerId) => this.handleTransportDisconnected(peerId),
         tick: (nowMs) => this.retryPendingWants(nowMs),
+        nextTickAt: (nowMs) => {
+          const a = this.invWant.nextDeadlineMs(nowMs, 500), b = this.feeds.wants.nextDeadlineMs(nowMs, 500);
+          return a === undefined ? b : b === undefined ? a : Math.min(a, b);
+        },
         error: (error) => this.report(error, { operation: 'receive' }),
       },
     );
