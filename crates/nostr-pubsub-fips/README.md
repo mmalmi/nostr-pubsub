@@ -19,7 +19,9 @@ material belongs in the scope.
 `lan::discover(scope, target, limit, budget)` browses without advertising or
 connecting. A target selects one known FIPS identity. General discovery
 returns at most 64 distinct providers and stops collecting 350 ms after the
-first match or at the deadline. The caller chooses which learned addresses to
+first match or at the deadline. Answers from multiple interfaces merge into
+up to eight distinct addresses per identity. Reported loopback addresses
+come first for same-host use. The caller chooses which learned addresses to
 merge into its peer configuration. FIPS still authenticates every link. Use
 this with automatic FIPS LAN scanning disabled for a bounded service topology.
 The default client opens no multicast sockets of its own.

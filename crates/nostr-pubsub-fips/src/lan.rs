@@ -117,13 +117,45 @@ fn candidate(
     if port == 0 || target.is_some_and(|peer| peer.pubkey_bytes() != identity.pubkey_bytes()) {
         return None;
     }
-    let hints = addresses
-        .filter(|ip| !ip.is_multicast() && !ip.is_unspecified() && !ip.is_broadcast())
-        .take(MAX_ADDRESSES)
-        .map(|ip| PeerAddress::new("udp", SocketAddrV4::new(ip, port).to_string()).learned());
     let mut peer = PeerConfig::for_peer(identity);
-    peer.addresses.extend(hints);
+    for ip in addresses {
+        if ip.is_multicast() || ip.is_unspecified() || ip.is_broadcast() {
+            continue;
+        }
+        // FIPS races a bounded number of paths. Prefer a reported same-host
+        // route even when several other interfaces answered first.
+        let addr = SocketAddrV4::new(ip, port).to_string();
+        let mut hint = PeerAddress::new("udp", addr).learned();
+        if ip.is_loopback() {
+            hint.priority = hint.priority.saturating_sub(1);
+        }
+        add_hint(&mut peer, hint);
+    }
     (!peer.addresses.is_empty()).then_some(peer)
+}
+
+fn add_hint(peer: &mut PeerConfig, address: PeerAddress) {
+    if !peer.addresses.contains(&address) {
+        let i = peer
+            .addresses
+            .partition_point(|a| a.priority <= address.priority);
+        if i < MAX_ADDRESSES {
+            peer.addresses.insert(i, address);
+            peer.addresses.truncate(MAX_ADDRESSES);
+        }
+    }
+}
+
+// A multihomed service can resolve once per interface, in any order.
+// Keep collecting addresses even when we already have the requested peer.
+fn collect(peers: &mut Vec<PeerConfig>, peer: PeerConfig, limit: usize) {
+    if let Some(known) = peers.iter_mut().find(|p| p.npub == peer.npub) {
+        for address in peer.addresses {
+            add_hint(known, address);
+        }
+    } else if peers.len() < limit {
+        peers.push(peer);
+    }
 }
 
 /// Browse without advertising or initiating handshakes. Supply a target
@@ -153,7 +185,7 @@ pub async fn discover(
     let mut until = Instant::now()
         .checked_add(budget)
         .ok_or_else(|| invalid_option("discovery deadline overflow"))?;
-    while peers.len() < limit && Instant::now() < until {
+    while Instant::now() < until {
         let Ok(Ok(event)) = timeout_at(until, events.recv_async()).await else {
             break;
         };
@@ -175,13 +207,10 @@ pub async fn discover(
             info.get_addresses_v4().into_iter(),
             target,
         ) {
-            if peers.iter().any(|known| known.npub == peer.npub) {
-                continue;
-            }
             if peers.is_empty() {
                 until = until.min(Instant::now() + Duration::from_millis(350));
             }
-            peers.push(peer);
+            collect(&mut peers, peer, limit);
         }
     }
     Ok(peers)
@@ -211,6 +240,44 @@ mod tests {
         assert_eq!(selected[0].npub, wanted.pubkey_hex());
         assert_eq!(selected[0].addresses.len(), MAX_ADDRESSES);
         assert!(selected[0].addresses.iter().all(|a| !a.is_configured()));
+    }
+
+    #[test]
+    fn keeps_additional_interfaces_after_reaching_the_provider_limit() {
+        let id = Identity::generate().npub();
+        let other = Identity::generate().npub();
+        let mut found = Vec::new();
+        let mut add = |npub: &str, octet| {
+            let ips = [Ipv4Addr::new(192, 168, 0, octet)];
+            collect(
+                &mut found,
+                candidate(npub, 9000, ips.into_iter(), None).unwrap(),
+                1,
+            );
+        };
+        add(&id, 1);
+        add(&other, 2);
+        for n in 1..=12 {
+            add(&id, n);
+        }
+        assert_eq!(found.len(), 1);
+        let addresses = &found[0].addresses;
+        assert_eq!(addresses.len(), MAX_ADDRESSES);
+        assert_eq!(addresses[1].addr, "192.168.0.2:9000");
+        assert_eq!(addresses.last().unwrap().addr, "192.168.0.8:9000");
+    }
+
+    #[test]
+    fn loopback_is_not_crowded_out_by_other_interfaces() {
+        let id = Identity::generate().npub();
+        let mut found = Vec::new();
+        let ips = (1..=8).map(|i| Ipv4Addr::new(192, 168, 0, i));
+        collect(&mut found, candidate(&id, 9000, ips, None).unwrap(), 1);
+        let local = [Ipv4Addr::LOCALHOST].into_iter();
+        collect(&mut found, candidate(&id, 9000, local, None).unwrap(), 1);
+        assert_eq!(found[0].addresses.len(), MAX_ADDRESSES);
+        assert_eq!(found[0].addresses[0].addr, "127.0.0.1:9000");
+        assert!(found[0].addresses.iter().all(|a| !a.is_configured()));
     }
 
     #[test]
