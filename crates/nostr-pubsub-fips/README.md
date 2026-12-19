@@ -7,6 +7,25 @@ as bounded records over `fips-tcp`, using FIPS service port `7368` and
 capability `nostr.pubsub/1`. There is no raw-FSP datagram fallback and this
 crate opens no Nostr relay socket.
 
+## LAN peerfinding
+
+Use `lan::Advertisement::start(&endpoint, scope)` to answer IPv4 DNS-SD queries while
+serving pubsub. Keep the returned handle until the service stops. Use
+`lan::Advertisement::address_only` to offer a return address for a known
+identity without appearing as a pubsub provider. Both expose the endpoint
+identity, UDP address, scope and capability to the LAN. No event or key
+material belongs in the scope.
+
+`lan::discover(scope, target, limit, budget)` browses without advertising or
+connecting. A target selects one known FIPS identity. General discovery
+returns at most 64 distinct providers and stops collecting 350 ms after the
+first match or at the deadline. The caller chooses which learned addresses to
+merge into its peer configuration. FIPS still authenticates every link. Use
+this with automatic FIPS LAN scanning disabled for a bounded service topology.
+The default client opens no multicast sockets of its own.
+
+## Dependencies
+
 The Rust dependencies are published as `nvpn-fips-core`, `nvpn-fips-tcp`, and
 `nvpn-fips-tcp-endpoint`. Source imports abbreviate these names locally.
 Version `0.6.6` requires `nostr-pubsub` `0.1.20` or later and

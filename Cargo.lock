@@ -2476,7 +2476,7 @@ dependencies = [
 
 [[package]]
 name = "nostr-pubsub-fips"
-version = "0.7.6"
+version = "0.7.7"
 dependencies = [
  "async-trait",
  "hex",
@@ -2489,6 +2489,7 @@ dependencies = [
  "nvpn-fips-core",
  "nvpn-fips-tcp",
  "nvpn-fips-tcp-endpoint",
+ "nvpn-mdns-sd",
  "serde",
  "serde_json",
  "tempfile",

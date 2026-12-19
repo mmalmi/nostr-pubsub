@@ -1,6 +1,6 @@
 [package]
 name = "nostr-pubsub-fips"
-version = "0.7.6"
+version = "0.7.7"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -26,6 +26,7 @@ exclude = [
 [dependencies]
 async-trait.workspace = true
 nvpn-fips-core.workspace = true
+nvpn-mdns-sd = "0.19.2"
 nvpn-fips-tcp.workspace = true
 nvpn-fips-tcp-endpoint.workspace = true
 nostr.workspace = true

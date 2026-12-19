@@ -35,6 +35,7 @@ mod client_lifecycle;
 mod client_peers;
 mod client_reputation;
 mod client_transport;
+pub mod lan;
 mod local_delivery;
 mod peerfinding;
 mod pending_wants;
