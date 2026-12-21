@@ -339,6 +339,32 @@ async fn shared_client_queries_only_each_bus_configured_relay() {
 }
 
 #[tokio::test]
+async fn expired_query_does_not_send_a_request() {
+    let mut relay = RelayFixture::start(Vec::new(), false).await;
+    let mut bus = relay.bus(128).await;
+    bus.query_timeout = Duration::ZERO;
+    let expired = bus
+        .query_to_eose(
+            vec![Filter::new().kind(Kind::TextNote)],
+            QueryOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(expired.completed_relays, Vec::<String>::new());
+
+    // The following live query is a barrier on the same connection.
+    bus.query_timeout = DEADLINE;
+    let filters = vec![Filter::new().kind(Kind::Reaction)];
+    let live = bus
+        .query_to_eose(filters.clone(), QueryOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(live.completed_relays, std::slice::from_ref(&relay.url));
+    assert_eq!(relay.request_with_filters().await.1, filters);
+    bus.client().shutdown().await;
+}
+
+#[tokio::test]
 async fn query_discards_unmatched_roots_before_applying_the_result_limit() {
     let keys = Keys::generate();
     let root = |name: &str, timestamp: u64| {

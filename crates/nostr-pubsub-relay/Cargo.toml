@@ -13,12 +13,17 @@ exclude = ["Cargo.lock", "CHANGELOG.md", "src/live_recovery_tests.rs", "src/sess
 
 [dependencies]
 async-trait.workspace = true
+futures-util = "0.3"
 nostr-pubsub.workspace = true
 nostr-sdk.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 
+# Enable system CAs on the same TLS stack used by nostr-sdk, alongside
+# async-wsocket's bundled public roots. Browsers own their own trust store.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio-tungstenite = { version = "0.26.2", features = ["rustls-tls-native-roots"] }
+
 [dev-dependencies]
-futures-util = "0.3"
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
 tokio-tungstenite = "0.26.2"
 
