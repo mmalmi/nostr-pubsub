@@ -231,10 +231,10 @@ mod tests {
                 let (stream, _) = listener.accept().await.unwrap();
                 let mut ws = accept_async(stream).await.unwrap();
                 while let Some(Ok(message)) = ws.next().await {
-                    let Ok(text) = message.to_text() else {
+                    let Message::Text(text) = message else {
                         continue;
                     };
-                    let replies = match ClientMessage::from_json(text).unwrap() {
+                    let replies = match ClientMessage::from_json(text.as_str()).unwrap() {
                         ClientMessage::Req {
                             subscription_id,
                             filters,
