@@ -6,7 +6,7 @@ import { verifyNostrEvent, validateQueryOptions } from './types.js';
 import { RuntimeReconciliation } from './runtime-reconciliation.js';
 import { abortError, expired, selectStoredEvents } from './runtime-store.js';
 import { boundedVerifier } from './runtime-verifier.js';
-import { authenticateRelay, buildBatchPlan, canAdvanceSinceCursor, clearChangedRelayBackoff, errorText, filterKey, jsonBytes, normalizeRelays, positive, recordRelayConnectionBackoff, sameStringArray, uniqueFilters, } from './runtime-relay-batch.js';
+import { authenticateRelay, buildBatchPlan, canAdvanceSinceCursor, clearChangedRelayBackoff, errorText, filterKey, jsonBytes, normalizeRelays, positive, recordRelayConnectionBackoff, recordRelayReadLimit, sameStringArray, uniqueFilters, } from './runtime-relay-batch.js';
 export { boundedVerifier, filterKey };
 const MAX_TRANSIENT_RESULTS = 256;
 const MAX_TIMER_MS = 2_147_483_647;
@@ -159,14 +159,18 @@ export class RuntimeRelays {
             result: this.publishOne(url, event),
         }));
     }
+    connected(url) {
+        if (!this.relayBackoff.get(url)?.readLimited)
+            this.relayBackoff.delete(url);
+    }
     async publishOne(url, event) {
         const backoff = this.relayBackoff.get(url);
-        if (backoff && Date.now() < backoff.nextRetryAt)
+        if (backoff && !backoff.readLimited && Date.now() < backoff.nextRetryAt)
             throw new Error(backoff.reason);
         const timeout = this.options.publishTimeoutMs ?? 5000;
         try {
             const relay = await this.pool.ensureRelay(url, { connectionTimeout: timeout });
-            this.relayBackoff.delete(url);
+            this.connected(url);
             try {
                 await relay.publish(event, timeout);
             }
@@ -331,7 +335,7 @@ export class RuntimeRelays {
         }
         try {
             const relay = await this.pool.ensureRelay(url);
-            this.relayBackoff.delete(url);
+            this.connected(url);
             if (!current())
                 return;
             const initialPlan = batch.plan ?? buildBatchPlan(batch.entries);
@@ -469,6 +473,8 @@ export class RuntimeRelays {
                     link.eosed = true;
                     link.attempts = 0;
                     link.authenticating = false;
+                    if (Date.now() >= (this.relayBackoff.get(url)?.nextRetryAt ?? 0))
+                        this.relayBackoff.delete(url); // Not by an answer to an earlier request.
                     for (const entry of batch.entries)
                         if (!entry.closed)
                             entry.state(url, true);
@@ -477,7 +483,9 @@ export class RuntimeRelays {
                         this.scheduleReopen(batch);
                     }
                 },
-                onclose: (reason) => {
+                onclose: (reason, rateLimit) => {
+                    if (rateLimit)
+                        recordRelayReadLimit(this.relayBackoff, url, rateLimit, this.options.reconnectDelayMs ?? 500, this.maxReconnectDelayMs);
                     if (!current())
                         return;
                     if (!transient && reason.startsWith('auth-required:') && this.options.signAuthEvent && !link.authenticating) {

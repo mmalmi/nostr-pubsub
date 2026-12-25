@@ -15,7 +15,8 @@ export function parseRelayRateLimit(relay, reason, hint) {
     if (reason instanceof RelayRateLimitError)
         return reason;
     const message = reason instanceof Error ? reason.message : reason;
-    if (typeof message !== 'string' || !/^rate-limited:/i.test(message.trim()))
+    // Some relays put "ERROR: " in front, or then refuse with "banned: too many rate-limit violations".
+    if (typeof message !== 'string' || !/^(?:error:\s*)?(?:rate-limited:|banned:.*\brate-limit)/i.test(message.trim()))
         return;
     // Prefer the NIP-01 millisecond parameter. Older relays sometimes give a unit in the reason.
     const legacy = /\bretry (?:in|after) (\d+)\s*(ms|milliseconds?|s|seconds?)\b/i.exec(message);

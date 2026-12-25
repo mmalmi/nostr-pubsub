@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.56
+
+- Stop reading from a relay that closes a request with a rate limit until the time it names, or with growing pauses when it names none. Publishing goes on. `RuntimeRelayBackoffState.readLimited` tells such a pause from an unreachable relay.
+- Recognize `ERROR: rate-limited: …` and `banned: … rate-limit …` as rate limits, as `relay.damus.io` words them.
+
 ## 0.5.50
 
 - Replace `nostr-tools` `SimplePool` / `AbstractSimplePool` / `AbstractRelay` with native, zero-slice `RelayConnection` and `RelayPool` (exported via `nostr-pubsub/pool` and root `nostr-pubsub`): single-pass raw `EVENT` header dispatch before `JSON.parse`, native NIP-01 `OK`/`CLOSED` rate-limit extraction without WebSocket subclassing, compiled filter matching, WASM-backed default verification, explicit NIP-42 AUTH with bounded timeouts, and first-class NIP-77 custom frames.

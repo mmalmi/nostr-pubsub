@@ -32,5 +32,10 @@ export declare function errorText(error: unknown): string;
 export declare function asError(error: unknown): Error;
 export declare function boundedPromise<T>(promise: Promise<T>, timeout: number): Promise<T>;
 export declare function recordRelayConnectionBackoff(backoff: Map<string, RuntimeRelayBackoffState>, url: string, reason: string, baseDelayMs: number, maxDelayMs: number, now?: number): number;
+/** One rejected request pauses all reading from that relay, and longer when it happens again. */
+export declare function recordRelayReadLimit(backoff: Map<string, RuntimeRelayBackoffState>, url: string, limit: {
+    message: string;
+    retryAfterMs?: number;
+}, baseDelayMs: number, maxDelayMs: number, now?: number): void;
 export declare function clearChangedRelayBackoff(backoff: Map<string, RuntimeRelayBackoffState>, previousRelays: readonly string[], nextRelays: readonly string[]): void;
 export declare function authenticateRelay(relay: RelayConnection, url: string, signAuthEvent: NonNullable<NostrRuntimeOptions['signAuthEvent']>, timeoutMs: number): Promise<void>;

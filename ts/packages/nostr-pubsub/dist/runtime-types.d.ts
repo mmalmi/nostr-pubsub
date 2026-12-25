@@ -200,6 +200,8 @@ export interface RuntimeRelayBackoffState {
     attempts: number;
     nextRetryAt: number;
     reason: string;
+    /** The relay is reachable but asked for fewer requests. Publishing goes on. */
+    readLimited?: true;
 }
 export interface NostrRuntimeOptions {
     relays?: readonly string[];

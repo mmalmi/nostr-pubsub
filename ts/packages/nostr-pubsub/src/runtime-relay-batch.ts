@@ -142,6 +142,22 @@ export function recordRelayConnectionBackoff(
   return delay;
 }
 
+/** One rejected request pauses all reading from that relay, and longer when it happens again. */
+export function recordRelayReadLimit(
+  backoff: Map<string, RuntimeRelayBackoffState>,
+  url: string,
+  limit: { message: string; retryAfterMs?: number },
+  baseDelayMs: number,
+  maxDelayMs: number,
+  now = Date.now(),
+): void {
+  const prev = backoff.get(url);
+  if (prev && now < prev.nextRetryAt) return;
+  const attempts = prev?.readLimited ? prev.attempts + 1 : 0;
+  const delay = Math.max(limit.retryAfterMs ?? 0, Math.min(maxDelayMs, baseDelayMs * 2 ** Math.min(attempts, 10)));
+  backoff.set(url, { attempts, nextRetryAt: now + delay, reason: limit.message, readLimited: true });
+}
+
 export function clearChangedRelayBackoff(
   backoff: Map<string, RuntimeRelayBackoffState>,
   previousRelays: readonly string[],

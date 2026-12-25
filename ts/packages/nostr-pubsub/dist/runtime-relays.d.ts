@@ -79,6 +79,7 @@ export declare class RuntimeRelays {
         id: string;
         result: Promise<void>;
     }>;
+    private connected;
     private publishOne;
     close(): void;
     private usesRelay;

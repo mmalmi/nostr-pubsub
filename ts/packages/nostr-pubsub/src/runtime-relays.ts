@@ -10,7 +10,7 @@ import { abortError, expired, selectStoredEvents } from './runtime-store.js';
 import { boundedVerifier } from './runtime-verifier.js';
 import {
   authenticateRelay, buildBatchPlan, canAdvanceSinceCursor, clearChangedRelayBackoff, errorText, filterKey,
-  jsonBytes, normalizeRelays, positive, recordRelayConnectionBackoff, sameStringArray, uniqueFilters, type BatchPlan,
+  jsonBytes, normalizeRelays, positive, recordRelayConnectionBackoff, recordRelayReadLimit, sameStringArray, uniqueFilters, type BatchPlan,
 } from './runtime-relay-batch.js';
 
 export { boundedVerifier, filterKey };
@@ -186,13 +186,16 @@ export class RuntimeRelays {
       result: this.publishOne(url, event),
     }));
   }
+  private connected(url: string): void {
+    if (!this.relayBackoff.get(url)?.readLimited) this.relayBackoff.delete(url);
+  }
   private async publishOne(url: string, event: NostrEvent): Promise<void> {
     const backoff = this.relayBackoff.get(url);
-    if (backoff && Date.now() < backoff.nextRetryAt) throw new Error(backoff.reason);
+    if (backoff && !backoff.readLimited && Date.now() < backoff.nextRetryAt) throw new Error(backoff.reason);
     const timeout = this.options.publishTimeoutMs ?? 5000;
     try {
       const relay = await this.pool.ensureRelay(url, { connectionTimeout: timeout });
-      this.relayBackoff.delete(url);
+      this.connected(url);
       try { await relay.publish(event, timeout); }
       catch (error) {
         if (!errorText(error).startsWith('auth-required:') || !this.options.signAuthEvent) throw error;
@@ -324,7 +327,7 @@ export class RuntimeRelays {
     }
     try {
       const relay = await this.pool.ensureRelay(url);
-      this.relayBackoff.delete(url);
+      this.connected(url);
       if (!current()) return;
       const initialPlan = batch.plan ?? buildBatchPlan(batch.entries);
       if (!initialPlan.original.length) return;
@@ -434,13 +437,15 @@ export class RuntimeRelays {
         oneose: () => {
           if (!current()) return;
           link.eosed = true; link.attempts = 0; link.authenticating = false;
+          if (Date.now() >= (this.relayBackoff.get(url)?.nextRetryAt ?? 0)) this.relayBackoff.delete(url); // Not by an answer to an earlier request.
           for (const entry of batch.entries) if (!entry.closed) entry.state(url, true);
           if (link.needsNarrowing && current()) {
             link.needsNarrowing = false;
             this.scheduleReopen(batch);
           }
         },
-        onclose: (reason) => {
+        onclose: (reason, rateLimit) => {
+          if (rateLimit) recordRelayReadLimit(this.relayBackoff, url, rateLimit, this.options.reconnectDelayMs ?? 500, this.maxReconnectDelayMs);
           if (!current()) return;
           if (!transient && reason.startsWith('auth-required:') && this.options.signAuthEvent && !link.authenticating) {
             link.authenticating = true;
